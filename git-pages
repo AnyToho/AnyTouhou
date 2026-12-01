@@ -1,0 +1,5 @@
+git switch --orphan pages
+# Copy or build your site files into this folder, then:
+git add .
+git commit -m "Deploy site"
+git push -u origin pages
