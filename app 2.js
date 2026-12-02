@@ -1,0 +1,1636 @@
+'use strict';
+
+// Launcher for the Boxedwine 26R1 MultiThreaded web build.
+// Needs archive.js, games.js, storage.js and installer.js to be loaded first.
+// Wrapped in a function because boxedwine-shell.js defines many globals (select, files, execute…).
+(() => {
+  // Engine files sit next to index.html. Paths are relative, so project pages work too.
+  const ENGINE_JS = 'boxedwine.js';
+  const ENGINE_WASM = 'boxedwine.wasm';
+  const SHELL_JS = 'boxedwine-shell.js'; // loaded by index.html
+  const ROOT_ZIP = 'boxedwine.zip';      // name the engine sees
+  const ROOT_ZIP_URL = 'https://huggingface.co/datasets/AnyToho/boxedwine-base/resolve/main/boxedwine.zip';
+  const ROOT_ZIP_APPROX_BYTES = 37.2e6;  // used only if the server sends no length
+  const CACHE_DB = 'danmaku-dock-cache';
+  const CACHE_STORE = 'files';
+  const LAYOUT_KEY = 'danmaku-dock-touch-layout';
+
+  // The game drive is plain memory now; the installed game lives in storage.js's
+  // library. The Wine drive is still an IDBFS database with this name.
+  const GAME_DRIVE = '/d_drive-game';
+  const WINE_ROOT = '/root-game';
+  const OLD_DATABASES = /^\/(d_drive|root)-(game|other|th\d\d)$/; // made by earlier versions
+  const OLD_RECORD_KEY = 'saved-game';
+  const GAME_DIR = 'game';
+  const MAIN_EXE = /^(th\d{2,3}e?|東方紅魔郷)\.exe$/i;
+  const REPORT_KEY = 'anytouhou-last-report';
+  const NOTICE_KEY = 'anytouhou-notice';
+  const LOCK_NAME = 'anytouhou-library';
+  const SAVE_EVERY_MS = 3000;
+  const LOG_KEY = 'danmaku-dock-log';
+  const LOG_MAX = 20000;        // lines kept for Copy and Download
+  const LOG_SHOWN = 3000;       // lines shown on screen
+
+  const SETTINGS_KEY = 'danmaku-dock-settings';
+  const SAVED_FIELDS = ['resolution', 'sound', 'japanese', 'custom', 'show-touch'];
+  const READY_TIMEOUT_MS = 5 * 60 * 1000;
+
+  const $ = (id) => document.getElementById(id);
+
+  let selection = null; // { type: 'zip', file } or { type: 'folder', files: [{ file, path }] }
+  let started = false;  // the engine can only be started once per page load
+  let engineLoaded = false;
+  let baseLoading = false;
+  let savedGame;          // { name, legacy? }; null = none, undefined = unknown
+  let leftovers = false;  // data from earlier versions that Clear Saved Game removes
+  let manifest = null;    // the install loaded into the emulator
+  let saveSync = null;
+  let saveTimer = null;
+  let installAbort = null;
+  let lastReport = null;
+  let startup = Promise.resolve();
+  let exeList = [];
+  let running = false;    // true once a program has been started
+  let baseImage = null;   // Promise<Uint8Array> for boxedwine.zip
+
+  // ---------- Log ----------
+  // Collects everything this page can observe. Set up first so later code is covered.
+
+  const entries = [];
+  let unshown = false;
+  let flushTimer = null;
+  let storeTimer = null;
+
+  function describe(value) {
+    if (typeof value === 'string') return value;
+    if (value instanceof Error) return `${value.name}: ${value.message}\n${value.stack || ''}`;
+    if (typeof value === 'object' && value !== null) {
+      try { return JSON.stringify(value); } catch { /* circular or unserialisable */ }
+    }
+    return String(value);
+  }
+
+  function log(message, category = 'app') {
+    const now = new Date();
+    const two = (n) => String(n).padStart(2, '0');
+    const stamp = `${two(now.getHours())}:${two(now.getMinutes())}:${two(now.getSeconds())}.`
+      + String(now.getMilliseconds()).padStart(3, '0');
+    let text = describe(message);
+    if (text.length > 4000) text = `${text.slice(0, 4000)} …(line shortened)`;
+    const line = `${stamp} [${category}] ${text}`;
+    entries.push(line);
+    // Trimmed in batches: removing one old line at a time is slow.
+    if (entries.length > LOG_MAX + 2000) entries.splice(0, entries.length - LOG_MAX);
+    unshown = true;
+    // Updates are batched: the engine can print thousands of lines quickly.
+    flushTimer ||= setTimeout(flushLog, 200);
+    storeTimer ||= setTimeout(storeLog, 2000);
+  }
+
+  function flushLog() {
+    clearTimeout(flushTimer);
+    flushTimer = null;
+    const view = $('log-view');
+    if (!view || !unshown) return;
+    const atBottom = view.scrollHeight - view.scrollTop - view.clientHeight < 30;
+    unshown = false;
+    view.value = entries.slice(-LOG_SHOWN).join('\n');
+    if (atBottom) view.scrollTop = view.scrollHeight;
+  }
+
+  // The tail survives "Stop and reload" and most crashes (same tab only).
+  function storeLog() {
+    clearTimeout(storeTimer);
+    storeTimer = null;
+    try { sessionStorage.setItem(LOG_KEY, entries.slice(-1500).join('\n')); } catch { /* full or blocked */ }
+  }
+
+  const engineHooks = {};
+
+  function checkEngineHooks() {
+    const kept = Module.print === engineHooks.print && Module.printErr === engineHooks.printErr;
+    log(kept ? 'Engine output hooks are still in place after loading the engine.'
+      : 'Engine output hooks were replaced; some engine output may be missing.', kept ? 'app' : 'error');
+  }
+
+  function startLogging() {
+    try {
+      const previous = sessionStorage.getItem(LOG_KEY);
+      if (previous) entries.push(...previous.split('\n'), '──────── page loaded again ────────');
+    } catch { /* storage blocked */ }
+
+    for (const level of ['log', 'info', 'warn', 'error', 'debug', 'trace']) {
+      const original = console[level].bind(console);
+      console[level] = (...args) => {
+        original(...args);
+        log(args.map(describe).join(' '), `console.${level}`);
+      };
+    }
+
+    window.addEventListener('error', (e) => {
+      if (e.target !== window && e.target?.tagName) {
+        log(`Failed to load ${e.target.tagName} ${e.target.src || e.target.href || ''}`, 'error');
+      } else {
+        log(`${e.message} at ${e.filename}:${e.lineno}:${e.colno} ${e.error?.stack || ''}`, 'error');
+      }
+    }, true);
+    window.addEventListener('unhandledrejection', (e) => log(`Unhandled rejection: ${describe(e.reason)}`, 'error'));
+    document.addEventListener('securitypolicyviolation', (e) => log(`Blocked: ${e.violatedDirective} ${e.blockedURI}`, 'security'));
+
+    // The engine's own output. boxedwine.js reads these when it loads.
+    // boxedwine-shell.js has already run (both scripts are deferred, in that order),
+    // and boxedwine.js, added later, reuses the same Module object.
+    if (typeof Module === 'undefined') {
+      log(`${SHELL_JS} has not set up Module, so engine output cannot be captured.`, 'error');
+    } else {
+      Module.print = (...args) => log(args.join(' '), 'engine');
+      Module.printErr = (...args) => log(args.join(' '), 'engine-err');
+      const shellStatus = Module.setStatus;
+      let last = '';
+      Module.setStatus = function (text) {
+        if (text && text !== last) log(text, 'engine-status');
+        last = text;
+        return shellStatus?.call(this, text);
+      };
+      Object.assign(engineHooks, { print: Module.print, printErr: Module.printErr });
+      Module.onAbort = (reason) => log(`Engine aborted: ${describe(reason)}`, 'engine-err');
+      Module.onExit = (code) => log(`Engine exited with code ${code}`, 'engine');
+    }
+
+    const originalFetch = window.fetch.bind(window);
+    window.fetch = async (input, options) => {
+      const label = `${options?.method || input?.method || 'GET'} ${input?.url || input}`;
+      log(label, 'network');
+      try {
+        const response = await originalFetch(input, options);
+        log(`${label} → HTTP ${response.status}, length ${response.headers.get('content-length') || 'unknown'}`, 'network');
+        return response;
+      } catch (error) {
+        log(`${label} failed: ${error.message}`, 'network');
+        throw error;
+      }
+    };
+    try {
+      new PerformanceObserver((list) => {
+        for (const item of list.getEntries()) {
+          log(`${item.initiatorType} ${item.name} (${Math.round(item.duration)} ms, ${item.transferSize ?? '?'} bytes transferred)`, 'resource');
+        }
+      }).observe({ type: 'resource', buffered: true });
+    } catch { /* not supported */ }
+
+    // What the person does. Pointer movement is left out: it would bury everything else.
+    const nameOf = (el) => el?.id ? `#${el.id}` : (el?.tagName || String(el)).toLowerCase();
+    for (const type of ['pointerdown', 'pointerup', 'pointercancel']) {
+      window.addEventListener(type, (e) => log(`${type} ${e.pointerType} #${e.pointerId} on ${nameOf(e.target)} at ${Math.round(e.clientX)},${Math.round(e.clientY)}`, 'input'), true);
+    }
+    for (const type of ['keydown', 'keyup']) {
+      window.addEventListener(type, (e) => {
+        if (e.isTrusted && !e.repeat) log(`keyboard ${type} ${e.code}`, 'input');
+      }, true);
+    }
+    document.addEventListener('click', (e) => {
+      const el = e.target.closest?.('button, input, select, summary, a');
+      if (el) log(`click ${nameOf(el)} ${el.textContent.trim().replace(/\s+/g, ' ').slice(0, 40)}`, 'ui');
+    }, true);
+    document.addEventListener('change', (e) => {
+      const el = e.target;
+      const value = el.type === 'checkbox' ? el.checked
+        : el.type === 'file' ? Array.from(el.files, (f) => `${f.name} (${f.size} bytes)`).slice(0, 5).join(', ')
+          : el.value;
+      log(`change ${nameOf(el)} = ${value}`, 'ui');
+    }, true);
+
+    // Page and device events.
+    for (const type of ['online', 'offline', 'pagehide', 'pageshow', 'orientationchange', 'focus', 'blur']) {
+      window.addEventListener(type, () => log(type, 'page'));
+    }
+    window.addEventListener('pagehide', storeLog);
+    window.addEventListener('resize', () => log(`resize ${innerWidth}x${innerHeight}`, 'page'));
+    document.addEventListener('visibilitychange', () => log(`visibility ${document.visibilityState}`, 'page'));
+    document.addEventListener('fullscreenchange', () => log(`fullscreen ${Boolean(document.fullscreenElement)}`, 'page'));
+    for (const type of ['webglcontextlost', 'webglcontextrestored', 'webglcontextcreationerror']) {
+      document.addEventListener(type, (e) => log(`${type} ${e.statusMessage || ''}`, 'graphics'), true);
+    }
+    navigator.serviceWorker?.addEventListener('controllerchange', () => log('Service worker changed', 'page'));
+
+    log('Build 20261202c (ASCII program copy, base image wait)', 'env');
+    log(`Browser: ${navigator.userAgent}`, 'env');
+    log(`URL${location.href}; screen ${innerWidth}x${innerHeight} @${devicePixelRatio}x; touch points ${navigator.maxTouchPoints}`, 'env');
+    log(`crossOriginIsolated=${window.crossOriginIsolated}; SharedArrayBuffer=${typeof SharedArrayBuffer !== 'undefined'}; `
+      + `service worker active=${Boolean(navigator.serviceWorker?.controller)}; cores=${navigator.hardwareConcurrency}`, 'env');
+    navigator.storage?.estimate?.()
+      .then((e) => log(`Storage used ${e.usage} of about ${e.quota} bytes`, 'env'))
+      .catch((error) => log(`Storage estimate failed: ${error.message}`, 'env'));
+  }
+
+  function setupLogButtons() {
+    $('log-copy').addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText(entries.join('\n'));
+        setStatus(`Copied ${entries.length} log lines.`);
+      } catch {
+        setStatus('The browser blocked copying. Use Download instead.', true);
+      }
+    });
+    $('log-download').addEventListener('click', () => {
+      const link = document.createElement('a');
+      link.href = URL.createObjectURL(new Blob([entries.join('\n')], { type: 'text/plain' }));
+      link.download = 'danmaku-dock-log.txt';
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href), 30000);
+    });
+    $('log-clear').addEventListener('click', () => {
+      entries.length = 0;
+      unshown = false;
+      $('log-view').value = '';
+      storeLog();
+    });
+    flushLog();
+  }
+
+  // ---------- UI helpers ----------
+
+  function setStatus(message, isError = false) {
+    $('dock-status').textContent = message;
+    $('dock-status').classList.toggle('error', isError);
+    log(message, isError ? 'status-error' : 'status');
+  }
+
+  function lockSetup() {
+    // These two can still be changed before pressing Run.
+    const stayEnabled = ['stop', 'custom', 'show-touch'];
+    for (const el of $('setup').elements) el.disabled = !stayEnabled.includes(el.id);
+    $('stop').disabled = false;
+  }
+
+  // Only safe while nothing has been handed to the engine.
+  function unlockSetup() {
+    started = false;
+    for (const el of $('setup').elements) el.disabled = false;
+    $('stop').disabled = true;
+    $('base-reload').disabled = baseLoading;
+    showSaved(); // sets the Clear Saved Game button
+  }
+
+  // ---------- Settings (storage can be unavailable, so never depend on it) ----------
+
+  function saveSettings() {
+    const data = {};
+    for (const id of SAVED_FIELDS) {
+      const el = $(id);
+      data[id] = el.type === 'checkbox' ? el.checked : el.value;
+    }
+    try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(data)); } catch { /* ignore */ }
+  }
+
+  function loadSettings() {
+    try {
+      const data = JSON.parse(localStorage.getItem(SETTINGS_KEY)) || {};
+      for (const id of SAVED_FIELDS) {
+        if (!(id in data)) continue;
+        const el = $(id);
+        if (el.type === 'checkbox') el.checked = data[id];
+        else el.value = data[id];
+      }
+    } catch { /* ignore */ }
+  }
+
+  // ---------- File selection ----------
+
+  function showSaved() {
+    let text = 'Saved game: could not check.';
+    if (savedGame) {
+      text = `Saved game: ${savedGame.name}`
+        + (savedGame.legacy ? ' (older format; Launch converts it)' : '');
+    } else if (savedGame === null) {
+      text = leftovers ? 'No saved game. Data from an earlier version is still stored.' : 'No saved game.';
+    }
+    $('saved-name').textContent = text;
+    $('clear-save').disabled = started || (savedGame === null && !leftovers);
+  }
+
+  function choose(next) {
+    selection = next;
+    if (!next) {
+      $('picked').textContent = '';
+      return;
+    }
+    const detail = next.type === 'zip'
+      ? `${(next.file.size / 1048576).toFixed(1)} MB` : `${next.files.length} files`;
+    $('picked').textContent = `Selected: ${next.name} (${detail}). `
+      + (savedGame
+        ? 'Press Launch to install it. The saved game is replaced only after the new one passes verification.'
+        : 'Press Launch to install it.');
+    log(`Selected ${next.name} (${detail})`, 'files');
+  }
+
+  function onZip(file) {
+    if (!file) return;
+    if (!/\.zip$/i.test(file.name)) {
+      setStatus(`${file.name} is not a .zip file.`, true);
+      return;
+    }
+    $('folder').value = '';
+    choose({ type: 'zip', file, name: file.name });
+  }
+
+  function onFolder(fileList) {
+    let folder = 'folder';
+    const files = Array.from(fileList, (file) => {
+      const parts = (file.webkitRelativePath || file.name).split('/');
+      if (parts.length > 1) folder = parts.shift(); // drop the picked folder's own name
+      return { file, path: parts.join('/') };
+    });
+    if (!files.length) return;
+    $('zip').value = '';
+    choose({ type: 'folder', files, name: `${folder} (folder)` });
+  }
+
+  // ---------- Base Wine image: download once, then reuse from IndexedDB ----------
+
+  function openCache() {
+    return new Promise((resolve, reject) => {
+      const request = indexedDB.open(CACHE_DB, 1);
+      request.onupgradeneeded = () => request.result.createObjectStore(CACHE_STORE);
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+      request.onblocked = () => reject(new Error('Cache is blocked by another tab.'));
+    });
+  }
+
+  // Resolves only when the whole transaction has committed.
+  async function cacheRequest(mode, operation) {
+    const db = await openCache();
+    log(`IndexedDB ${CACHE_DB}: ${mode} request`, 'storage');
+    try {
+      return await new Promise((resolve, reject) => {
+        const transaction = db.transaction(CACHE_STORE, mode);
+        const request = operation(transaction.objectStore(CACHE_STORE));
+        transaction.oncomplete = () => {
+          log(`IndexedDB ${CACHE_DB}: ${mode} complete`, 'storage');
+          resolve(request.result);
+        };
+        transaction.onabort = () => reject(transaction.error || new Error('Cache write failed.'));
+      });
+    } finally {
+      db.close();
+    }
+  }
+
+  // A complete zip starts with a file header and ends with its directory record.
+  function looksLikeZip(bytes) {
+    if (bytes.length < 22 || bytes[0] !== 0x50 || bytes[1] !== 0x4b) return false;
+    const lowest = Math.max(0, bytes.length - 65557);
+    for (let i = bytes.length - 22; i >= lowest; i--) {
+      if (bytes[i] === 0x50 && bytes[i + 1] === 0x4b && bytes[i + 2] === 5 && bytes[i + 3] === 6) return true;
+    }
+    return false;
+  }
+
+  const megabytes = (n) => (n / 1e6).toFixed(1);
+
+  let lastBaseStep = '';
+  function showBase(fraction, message) {
+    // Log every change of message, but download progress only once per 10%.
+    const step = message.startsWith('Downloading ') ? `progress ${Math.floor(fraction * 10)}` : message;
+    if (step !== lastBaseStep) log(message, 'base-image');
+    lastBaseStep = step;
+    $('base-progress').value = fraction;
+    $('base-status').textContent = message;
+  }
+
+  async function downloadBase() {
+    showBase(0, 'Downloading from Hugging Face…');
+    // A plain GET with no custom headers or Range, so no CORS preflight is needed.
+    const abort = new AbortController();
+    let stall;
+    const watch = () => {
+      clearTimeout(stall);
+      stall = setTimeout(() => abort.abort(), 45000);
+    };
+    try {
+      watch();
+      const response = await fetch(ROOT_ZIP_URL, { signal: abort.signal, credentials: 'omit' });
+      if (!response.ok) throw new Error(`Hugging Face returned HTTP ${response.status}.`);
+
+      const total = Number(response.headers.get('content-length')) || 0;
+      const reader = response.body.getReader();
+      const chunks = [];
+      let received = 0;
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        watch();
+        chunks.push(value);
+        received += value.length;
+        showBase(Math.min(received / (total || ROOT_ZIP_APPROX_BYTES), 0.99),
+          `Downloading ${megabytes(received)} of ${total ? '' : 'about '}${megabytes(total || ROOT_ZIP_APPROX_BYTES)} MB`);
+      }
+
+      const bytes = new Uint8Array(received);
+      let at = 0;
+      for (const chunk of chunks) {
+        bytes.set(chunk, at);
+        at += chunk.length;
+      }
+      if (!looksLikeZip(bytes)) throw new Error('The download is incomplete or is not a zip file.');
+      return bytes;
+    } catch (error) {
+      if (abort.signal.aborted) throw new Error('The download stalled.');
+      throw error;
+    } finally {
+      clearTimeout(stall);
+    }
+  }
+
+  async function getBaseImage(forceDownload) {
+    if (!forceDownload) {
+      try {
+        const cached = await cacheRequest('readonly', (store) => store.get(ROOT_ZIP_URL));
+        if (cached) {
+          const bytes = new Uint8Array(cached);
+          if (looksLikeZip(bytes)) {
+            showBase(1, `Loaded from cache (${megabytes(bytes.length)} MB).`);
+            return bytes;
+          }
+        }
+      } catch (error) {
+        log(`Cache unavailable: ${error.message}`);
+      }
+    }
+
+    const bytes = await downloadBase();
+    showBase(0.99, 'Saving to this browser…');
+    try {
+      await cacheRequest('readwrite', (store) => store.put(bytes.buffer, ROOT_ZIP_URL));
+      navigator.storage?.persist?.().catch(() => {});
+      showBase(1, `Downloaded and cached (${megabytes(bytes.length)} MB).`);
+    } catch (error) {
+      log(`Could not cache the base image: ${error.message}`);
+      showBase(1, 'Downloaded, but this browser could not cache it. It will download again next visit.');
+    }
+    return bytes;
+  }
+
+  function startBaseImage(forceDownload = false) {
+    $('base-reload').disabled = true;
+    baseLoading = true;
+    baseImage = getBaseImage(forceDownload);
+    baseImage
+      .catch((error) => {
+        showBase(0, `Base image failed: ${error.message} Check your connection and the dataset link, then retry.`);
+        baseImage = null;
+      })
+      .finally(() => {
+        baseLoading = false;
+        $('base-reload').disabled = started;
+      });
+  }
+
+  // ---------- Starting Boxedwine ----------
+
+  async function checkFiles() {
+    if (!window.crossOriginIsolated) {
+      throw new Error('Cross-origin isolation is off. Use HTTPS or localhost, check that '
+        + 'coi-serviceworker.js is next to index.html, avoid private browsing, and reload.');
+    }
+    if (typeof initialSetup !== 'function') throw new Error(`${SHELL_JS} did not load.`);
+
+    for (const path of [ENGINE_JS, ENGINE_WASM]) {
+      const response = await fetch(path, { method: 'HEAD' });
+      if (!response.ok) throw new Error(`Cannot load ${path} (HTTP ${response.status}). Names are case-sensitive.`);
+    }
+  }
+
+  function configureShell(rootBytes) {
+    // Config, ROOT, Module and setConfiguration come from boxedwine-shell.js.
+    const query = [
+      'auto=false', // wait, so the game files can be copied in first
+      `resolution=${$('resolution').value}`,
+      `sound=${$('sound').checked}`,
+    ];
+    Config.urlParams = query.join('&');
+
+    // Hand the loader the cached base image instead of letting it fetch one.
+    const originalLoadFile = window.loadFile;
+    window.loadFile = (prefix, name, callback) => {
+      if (name !== ROOT_ZIP) return originalLoadFile(prefix, name, callback);
+      callback(rootBytes);
+      rootBytes = null;
+    };
+
+    ROOT = WINE_ROOT;
+    const originalSetConfiguration = window.setConfiguration;
+    window.setConfiguration = () => {
+      originalSetConfiguration();
+      Config.rootZipFile = ROOT_ZIP;
+      Config.d_drive = GAME_DRIVE;
+      Config.persist_d_drive = false; // installer.js loads and saves this drive itself
+    };
+
+    Module.locateFile = (name) => name;
+    Module.mainScriptUrlOrBlob = new URL(ENGINE_JS, location.href).href; // used by worker threads
+    Module.canvas.width = 640;
+    Module.canvas.height = 480;
+  }
+
+  function loadEngine() {
+    return new Promise((resolve, reject) => {
+      const script = document.createElement('script');
+      script.src = ENGINE_JS;
+      script.onload = resolve;
+      script.onerror = () => reject(new Error(`Could not load ${ENGINE_JS}.`));
+      document.body.append(script);
+    });
+  }
+
+  // The loader reveals its (hidden) Start button once the filesystem is ready.
+  function waitUntilReady() {
+    const since = Date.now();
+    return new Promise((resolve, reject) => {
+      const timer = setInterval(() => {
+        const text = $('status').textContent;
+        if ($('startbtn').style.display !== 'none') {
+          clearInterval(timer);
+          resolve();
+        } else if (text.startsWith('Exception')) {
+          clearInterval(timer);
+          reject(new Error('Boxedwine hit an error. Check the browser console.'));
+        } else if (Date.now() - since > READY_TIMEOUT_MS) {
+          clearInterval(timer);
+          reject(new Error('Boxedwine did not finish loading. Check the browser console.'));
+        } else if (text) {
+          $('dock-status').textContent = `Boxedwine: ${text}`;
+        }
+      }, 300);
+    });
+  }
+
+  // ---------- Installed game library ----------
+
+  const library = Dock.storage.createLibrary();
+  const { journal, PHASES } = Dock.installer;
+  const megabytes1 = (n) => ((n || 0) / 1048576).toFixed(1);
+
+  // One tab at a time may install, run or clear. Held until released or unloaded.
+  let releaseLock = null;
+  function acquireLock() {
+    if (releaseLock || !navigator.locks) return Promise.resolve(true);
+    return new Promise((resolve) => {
+      navigator.locks.request(LOCK_NAME, { ifAvailable: true }, (lock) => {
+        resolve(Boolean(lock));
+        return lock ? new Promise((done) => { releaseLock = done; }) : null;
+      }).catch((error) => {
+        log(`Tab lock failed: ${error.message}`, 'storage');
+        resolve(false);
+      });
+    });
+  }
+  function dropLock() {
+    releaseLock?.();
+    releaseLock = null;
+  }
+
+  function keepReport(report) {
+    lastReport = report;
+    try { localStorage.setItem(REPORT_KEY, JSON.stringify(report)); } catch { /* ignore */ }
+    $('install-report').disabled = false;
+    $('install-panel').hidden = false;
+  }
+
+  function downloadText(name, text) {
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(new Blob([text], { type: 'text/plain' }));
+    link.download = name;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 30000);
+  }
+
+  // What was happening when the page last died, if it died in the middle of a step.
+  function describeInterruption(entry) {
+    const what = entry.kind === 'load' ? 'Loading the game' : 'The last install';
+    let text = `${what} stopped unexpectedly during "${PHASES[entry.phase] || entry.phase}"`;
+    if (entry.file) {
+      text += ` at file ${entry.index} of ${entry.total}: ${entry.file} `
+        + `(${megabytes1(entry.fileBytes)} of ${megabytes1(entry.size)} MB of this file)`;
+    }
+    if (entry.bytesDone) text += `, ${megabytes1(entry.bytesDone)} MB into this step`;
+    text += '. The cause was not recorded: it could be a crash, a forced reload or a closed tab. ';
+    return text + (entry.kind === 'load'
+      ? 'The installed game is still saved.'
+      : 'Unfinished files are discarded; check the saved game name.');
+  }
+
+  async function findLeftovers() {
+    if (!indexedDB.databases) return false;
+    try {
+      return (await indexedDB.databases()).some((db) => OLD_DATABASES.test(db.name));
+    } catch {
+      return false;
+    }
+  }
+
+  async function loadSavedRecord() {
+    try {
+      const current = await library.current();
+      if (current) {
+        savedGame = { name: current.name };
+      } else {
+        const old = await Dock.storage.hasLegacySave();
+        savedGame = old ? { name: old, legacy: true } : null;
+      }
+      leftovers = !savedGame && await findLeftovers();
+    } catch (error) {
+      savedGame = undefined;
+      log(`Could not read the saved game: ${error.message}`, 'storage');
+    }
+    log(`Saved game: ${savedGame ? savedGame.name : savedGame === null ? 'none' : 'unknown'}`, 'storage');
+    showSaved();
+    if (selection) choose(selection);
+  }
+
+  // Runs once per page load: reports an interrupted step and removes unfinished installs.
+  async function recover() {
+    const got = await acquireLock();
+    if (got) {
+      const entry = journal.read();
+      // Without tab locks, only treat an old journal as dead: another tab may be busy.
+      const dead = entry?.state === 'running'
+        && (navigator.locks || Date.now() - Date.parse(entry.updatedAt) > 120000);
+      if (dead) {
+        const message = describeInterruption(entry);
+        setStatus(message, true);
+        log(JSON.stringify(entry), 'install');
+        keepReport({ interrupted: true, message, lastKnownState: entry });
+        journal.clear();
+      }
+      if (navigator.locks || dead) {
+        try {
+          const removed = await library.cleanup();
+          if (removed.length) log(`Removed ${removed.length} unfinished or replaced install(s).`, 'storage');
+        } catch (error) {
+          log(`Cleanup failed: ${error.message}`, 'storage');
+        }
+      }
+      dropLock();
+    }
+    await loadSavedRecord();
+  }
+
+  // ---------- Install progress ----------
+
+  function createProgressView() {
+    let lastDraw = 0;
+    let lastPhase = '';
+    let loggedFile = '';
+    return (state) => {
+      const fileKey = `${state.phase === 'writing' ? 'extracting' : state.phase} ${state.index}`;
+      if (state.file && fileKey !== loggedFile && ['extracting', 'verifying', 'loading'].includes(state.phase)) {
+        loggedFile = fileKey;
+        log(`${PHASES[state.phase]} ${state.index}/${state.total}: ${state.file} (`
+          + (state.phase === 'extracting' ? `packed ${state.packedSize}, method ${state.method ?? 'none'}, ` : '')
+          + `${state.size} bytes)`, 'install');
+      }
+      if (state.phase === lastPhase && performance.now() - lastDraw < 100) return;
+      lastPhase = state.phase;
+      lastDraw = performance.now();
+
+      $('install-panel').hidden = false;
+      $('install-phase').textContent = PHASES[state.phase] || state.phase;
+      for (const item of document.querySelectorAll('#install-steps li')) {
+        item.classList.toggle('active', item.dataset.phase === state.phase);
+      }
+      const byFiles = state.phase === 'validating';
+      const done = byFiles ? state.index / (state.total || 1) : state.bytesDone / (state.totalBytes || 1);
+      if (state.phase === 'reading' || state.phase === 'starting') $('install-progress').removeAttribute('value');
+      else $('install-progress').value = state.phase === 'finalizing' ? 1 : done;
+      let detail = state.file ? `File ${state.index} of ${state.total}: ${state.file}` : '';
+      if (state.totalBytes && !byFiles) {
+        detail += ` · ${megabytes1(state.bytesDone)} of ${megabytes1(state.totalBytes)} MB`;
+      }
+      $('install-detail').textContent = detail;
+      if (state.phase === 'finalizing') $('install-cancel').disabled = true;
+    };
+  }
+
+  // Installs the chosen files, or converts a game saved by the previous version.
+  // The emulator is not loaded while this runs.
+  async function runInstall() {
+    const source = selection;
+    let legacy = null;
+    let name = source?.name;
+    if (!source) {
+      legacy = await Dock.storage.openLegacySave();
+      if (!legacy) throw new Error('The saved game is missing. Choose a .zip.');
+      name = legacy.name;
+      setStatus('Converting the saved game to the new format. The old copy is kept until this succeeds.');
+    } else {
+      setStatus(`Installing ${name}…`);
+    }
+
+    installAbort = new AbortController();
+    $('install-cancel').disabled = false;
+    $('install-report').disabled = true;
+    $('stop').disabled = true;
+    try {
+      const result = await Dock.installer.install({
+        library,
+        name,
+        trusted: Boolean(legacy),
+        archive: () => {
+          if (legacy) return legacy.archive;
+          return source.type === 'zip'
+            ? Dock.archive.openZip(source.file, { signal: installAbort.signal })
+            : Dock.archive.openFolder(source.files);
+        },
+        signal: installAbort.signal,
+        onProgress: createProgressView(),
+        onMessage: (text) => log(text, 'install'),
+        confirm: (question) => window.confirm(question),
+      });
+      keepReport(result.report);
+      legacy?.close();
+      legacy = null;
+      // The new copy is committed, so the previous version's copy can go.
+      await Dock.storage.deleteDatabase(Dock.storage.LEGACY_DB)
+        .catch((error) => log(`The old-format copy was not removed: ${error.message}`, 'storage'));
+      await cacheRequest('readwrite', (store) => store.delete(OLD_RECORD_KEY)).catch(() => {});
+      return result.manifest;
+    } catch (error) {
+      if (error.report) keepReport(error.report);
+      $('install-phase').textContent = error.name === 'AbortError' ? 'Install cancelled' : 'Install failed';
+      if (error.name === 'AbortError') throw new Error('Install cancelled. Your previously saved game was not changed.');
+      const where = error.phase ? ` during "${PHASES[error.phase]}"` : '';
+      throw new Error(`Install failed${where}: ${error.message} Your previously saved game was not changed.`);
+    } finally {
+      legacy?.close();
+      installAbort = null;
+      $('install-cancel').disabled = true;
+    }
+  }
+
+  // Only available before Launch, while the engine does not have the drives open.
+  async function clearSavedGame() {
+    if (started) return;
+    const ok = window.confirm(`Delete the saved game${savedGame ? ` "${savedGame.name}"` : ''}, `
+      + 'including its scores, replays, Wine settings and any data left by earlier versions?');
+    if (!ok) return;
+    $('clear-save').disabled = true;
+    $('launch').disabled = true;
+    try {
+      await startup;
+      if (!(await acquireLock())) throw new Error('Another tab is using the game. Close it first.');
+      await library.destroy();
+      const names = new Set([GAME_DRIVE, WINE_ROOT]);
+      for (const db of (await indexedDB.databases?.()) || []) {
+        if (OLD_DATABASES.test(db.name)) names.add(db.name);
+      }
+      for (const name of names) {
+        log(`Deleting IndexedDB ${name}`, 'storage');
+        await Dock.storage.deleteDatabase(name);
+      }
+      await cacheRequest('readwrite', (store) => store.delete(OLD_RECORD_KEY)).catch(() => {});
+      journal.clear();
+      savedGame = null;
+      leftovers = false;
+      $('zip').value = '';
+      $('folder').value = '';
+      choose(null);
+      setStatus('Saved game cleared. The base Wine image and button layout were kept.');
+    } catch (error) {
+      setStatus(`Could not clear the saved game: ${error.message}`, true);
+      await loadSavedRecord();
+    } finally {
+      dropLock();
+      showSaved();
+      $('launch').disabled = false;
+    }
+  }
+
+  // ---------- Saves ----------
+
+  function startSaving() {
+    let failing = false;
+    saveTimer = setInterval(() => flushSaves(false).then(() => { failing = false; }).catch((error) => {
+      log(`Saving failed: ${error.message}`, 'storage');
+      if (!failing) setStatus(`Saving the game's files is failing: ${error.message}`, true);
+      failing = true;
+    }), SAVE_EVERY_MS);
+  }
+
+  const flushSaves = (force) => (saveSync ? saveSync.flush(force) : Promise.resolve(0));
+
+  // ---------- Programs ----------
+
+  const baseName = (path) => path.split('/').pop().toLowerCase();
+  const folderOf = (path) => path.slice(0, path.lastIndexOf('/'));
+
+  // Preselects the game, or custom.exe from the same folder when the toggle is on.
+  function selectProgram() {
+    if (!exeList.length) return;
+    // What detection found, otherwise a likely name in the least deeply nested folder.
+    const detected = manifest?.game?.program && `/${GAME_DIR}/${manifest.game.program}`;
+    const main = exeList.includes(detected) ? detected : exeList.filter((path) => MAIN_EXE.test(baseName(path)))
+      .sort((a, b) => a.split('/').length - b.split('/').length)[0];
+    const list = $('exe');
+    $('run-exe').disabled = false;
+
+    if ($('custom').checked) {
+      const customs = exeList.filter((path) => baseName(path) === 'custom.exe');
+      const custom = customs.find((path) => main && folderOf(path) === folderOf(main)) || customs[0];
+      if (!custom) {
+        $('run-exe').disabled = true;
+        setStatus('custom.exe was not found. Turn the toggle off, or pick a program from the list.', true);
+        return;
+      }
+      list.value = custom;
+      setStatus('custom.exe selected. Press Run.');
+    } else if (main) {
+      list.value = main;
+      setStatus('Ready. Check the program, then press Run.');
+    } else {
+      const other = exeList.find((path) => baseName(path) !== 'custom.exe');
+      if (other) list.value = other;
+      setStatus('Pick the game program from the list, then press Run.');
+    }
+  }
+
+  function showPrograms(exeFiles) {
+    exeList = exeFiles;
+    log(`Programs found: ${exeFiles.join(', ')}`, 'files');
+    $('exe').replaceChildren(...exeFiles.map((path) => new Option(path, path)));
+    $('exe-picker').hidden = false;
+    selectProgram();
+  }
+
+  // ---------- Virtual keyboard and mouse ----------
+  // The engine's SDL layer listens for ordinary DOM events, so synthetic ones are used.
+
+  const KEYS = {
+    ArrowUp: ['ArrowUp', 38], ArrowDown: ['ArrowDown', 40],
+    ArrowLeft: ['ArrowLeft', 37], ArrowRight: ['ArrowRight', 39],
+    KeyZ: ['z', 90], KeyX: ['x', 88], KeyC: ['c', 67],
+    ShiftLeft: ['Shift', 16, 1], Escape: ['Escape', 27],
+  };
+  const MIN_HOLD_MS = 60; // a very quick tap must still be seen by the game
+
+  const holders = new Map(); // code -> Set of whatever is holding that key
+  const downAt = new Map();  // codes the game currently sees as pressed
+  const releases = new Map();
+
+  function sendKey(type, code) {
+    const [key, keyCode, location = 0] = KEYS[code];
+    const event = new KeyboardEvent(type, {
+      key, code, location, bubbles: true, cancelable: true,
+      shiftKey: downAt.has('ShiftLeft'),
+    });
+    for (const name of ['keyCode', 'which']) Object.defineProperty(event, name, { get: () => keyCode });
+    log(`sent ${type} ${code}`, 'input');
+    $('canvas').dispatchEvent(event); // bubbles on to document and window
+  }
+
+  function keyUpNow(code) {
+    clearTimeout(releases.get(code));
+    releases.delete(code);
+    if (!downAt.delete(code)) return;
+    sendKey('keyup', code);
+  }
+
+  function press(code, source) {
+    if (!holders.has(code)) holders.set(code, new Set());
+    holders.get(code).add(source);
+    clearTimeout(releases.get(code));
+    releases.delete(code);
+    if (!downAt.has(code)) {
+      downAt.set(code, performance.now());
+      sendKey('keydown', code);
+    }
+  }
+
+  function pressIfHeld(code) {
+    if (!holders.get(code)?.size || downAt.has(code)) return;
+    downAt.set(code, performance.now());
+    sendKey('keydown', code);
+  }
+
+  function release(code, source) {
+    const set = holders.get(code);
+    if (!set?.delete(source) || set.size || !downAt.has(code)) return;
+    const wait = MIN_HOLD_MS - (performance.now() - downAt.get(code));
+    if (wait > 0) releases.set(code, setTimeout(() => keyUpNow(code), wait));
+    else keyUpNow(code);
+  }
+
+  // Taps are queued so one click finishes before the next one moves the pointer.
+  let clickQueue = Promise.resolve();
+  const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+  function sendMouse(type, clientX, clientY, buttons) {
+    log(`sent ${type} at ${Math.round(clientX)},${Math.round(clientY)}`, 'input');
+    $('canvas').dispatchEvent(new MouseEvent(type, {
+      clientX, clientY, button: 0, buttons, bubbles: true, cancelable: true, view: window,
+    }));
+  }
+
+  function tapCanvas(x, y) {
+    const rect = $('canvas').getBoundingClientRect();
+    if (x < rect.left || x >= rect.right || y < rect.top || y >= rect.bottom) return; // black bars
+    log(`Tap at game pixel ${Math.floor((x - rect.left) * $('canvas').width / rect.width)}, `
+      + `${Math.floor((y - rect.top) * $('canvas').height / rect.height)}`);
+    clickQueue = clickQueue.then(async () => {
+      // SDL takes the position from mouse movement only, and scales it to the game
+      // itself. So send the on-screen point unscaled: move first, then click.
+      sendMouse('mousemove', x, y, 0);
+      await pause(50);
+      sendMouse('mousedown', x, y, 1);
+      await pause(80);
+      sendMouse('mouseup', x, y, 0);
+      await pause(30);
+    });
+  }
+
+  // ---------- Touch overlay ----------
+
+  // Every control registers how to let go. Toggles are kept apart: they are meant to
+  // stay on after the finger lifts, so lost-finger cleanup must not touch them.
+  const fingerResets = [];
+  const toggleResets = [];
+  let editing = false;
+
+  function releaseFingers() {
+    for (const reset of fingerResets) reset();
+  }
+
+  function releaseAll() {
+    releaseFingers();
+    for (const reset of toggleResets) reset();
+    holders.clear();
+    for (const code of [...downAt.keys()]) keyUpNow(code);
+  }
+
+  // Tracks each finger separately. The end of a touch is also watched on the window,
+  // in case the control itself never hears about it.
+  function onPointers(element, { down, move, up }) {
+    const active = new Set();
+    const end = (e) => { if (active.delete(e.pointerId)) up?.(e); };
+
+    element.addEventListener('pointerdown', (e) => {
+      if (editing || (e.pointerType === 'mouse' && e.button !== 0)) return;
+      e.preventDefault();
+      active.add(e.pointerId);
+      try { element.setPointerCapture(e.pointerId); } catch { /* pointer already gone */ }
+      down?.(e);
+    });
+    element.addEventListener('pointermove', (e) => {
+      if (!active.has(e.pointerId)) return;
+      // A mouse that moves with no button down has already been released.
+      if (e.pointerType === 'mouse' && e.buttons === 0) end(e);
+      else move?.(e);
+    });
+    element.addEventListener('lostpointercapture', end);
+    for (const type of ['pointerup', 'pointercancel']) window.addEventListener(type, end, true);
+    fingerResets.push(() => active.clear());
+  }
+
+  function setupJoystick() {
+    const stick = $('joystick');
+    // Eight 45-degree sectors, clockwise from "right".
+    const SECTORS = [
+      ['ArrowRight'], ['ArrowRight', 'ArrowDown'], ['ArrowDown'], ['ArrowDown', 'ArrowLeft'],
+      ['ArrowLeft'], ['ArrowLeft', 'ArrowUp'], ['ArrowUp'], ['ArrowUp', 'ArrowRight'],
+    ];
+    const STEP = Math.PI / 4;
+    let owner = null; // only one finger steers
+    let sector = null;
+    let held = [];
+
+    function apply(next) {
+      for (const code of held) if (!next.includes(code)) release(code, 'joystick');
+      for (const code of next) if (!held.includes(code)) press(code, 'joystick');
+      held = next;
+    }
+
+    function steer(e) {
+      if (e.pointerId !== owner) return;
+      const rect = stick.getBoundingClientRect();
+      const dx = e.clientX - (rect.left + rect.width / 2);
+      const dy = e.clientY - (rect.top + rect.height / 2);
+      const radius = rect.width / 2;
+      const distance = Math.hypot(dx, dy);
+      const reach = radius * 0.6;
+      const scale = distance > reach ? reach / distance : 1;
+      $('knob').style.transform = `translate(calc(-50% + ${dx * scale}px), calc(-50% + ${dy * scale}px))`;
+
+      if (distance < radius * 0.22) { // centre dead zone
+        sector = null;
+        apply([]);
+        return;
+      }
+      const angle = Math.atan2(dy, dx);
+      // Keep the current direction until the thumb is clearly past its edge (no flicker).
+      const off = sector === null ? Infinity
+        : Math.abs(Math.atan2(Math.sin(angle - sector * STEP), Math.cos(angle - sector * STEP)));
+      if (off > STEP / 2 + 0.09) sector = (Math.round(angle / STEP) + 8) % 8;
+      apply(SECTORS[sector]);
+    }
+
+    function reset() {
+      owner = null;
+      sector = null;
+      apply([]);
+      stick.classList.remove('held');
+      $('knob').style.transform = '';
+    }
+
+    onPointers(stick, {
+      down: (e) => {
+        if (owner !== null) return;
+        owner = e.pointerId;
+        stick.classList.add('held');
+        steer(e);
+      },
+      move: steer,
+      up: (e) => { if (e.pointerId === owner) reset(); },
+    });
+    fingerResets.push(reset);
+  }
+
+  function setupButtons() {
+    for (const button of document.querySelectorAll('#controls [data-key]')) {
+      const code = button.dataset.key;
+      const source = button.id;
+      const fingers = new Set();
+      let retrigger = null;
+
+      // This does not cancel a pending retrigger: that timer is what turns auto fire
+      // back on after a quick tap, and it checks for itself what is still held.
+      const letGo = () => {
+        fingers.clear();
+        button.classList.remove('held');
+        release(code, source);
+      };
+
+      onPointers(button, {
+        down: (e) => {
+          fingers.add(e.pointerId);
+          button.classList.add('held');
+          // With auto fire on, Z is already down: lift it briefly so this tap registers.
+          if (code === 'KeyZ' && holders.get(code)?.has('auto-fire')) {
+            holders.get(code).delete('auto-fire');
+            keyUpNow(code);
+            clearTimeout(retrigger);
+            retrigger = setTimeout(() => {
+              if ($('auto-fire').getAttribute('aria-pressed') === 'true') press(code, 'auto-fire');
+              if (fingers.size) press(code, source);
+              else release(code, source);
+              pressIfHeld(code); // in case something else is still holding it
+            }, MIN_HOLD_MS);
+          } else {
+            press(code, source);
+          }
+        },
+        up: (e) => {
+          fingers.delete(e.pointerId);
+          if (fingers.size) return;
+          button.classList.remove('held');
+          release(code, source);
+        },
+      });
+      fingerResets.push(letGo);
+    }
+
+    for (const [id, code] of [['auto-fire', 'KeyZ'], ['focus-lock', 'ShiftLeft']]) {
+      const toggle = $(id);
+      onPointers(toggle, {
+        down: () => {
+          const on = toggle.getAttribute('aria-pressed') !== 'true';
+          toggle.setAttribute('aria-pressed', String(on));
+          if (on) press(code, id);
+          else release(code, id);
+        },
+      });
+      toggleResets.push(() => toggle.setAttribute('aria-pressed', 'false'));
+    }
+  }
+
+  // Two safety nets against stuck buttons.
+  function guardAgainstStuckFingers() {
+    // 1. A new "primary" touch means no other finger is on the screen, so anything
+    //    still held is left over. This runs before the control handles the new touch.
+    window.addEventListener('pointerdown', (e) => {
+      if (e.pointerType === 'touch' && e.isPrimary) releaseFingers();
+    }, true);
+    // 2. When the browser reports that no touches remain, let everything go.
+    for (const type of ['touchend', 'touchcancel']) {
+      window.addEventListener(type, (e) => {
+        if (e.touches.length === 0) setTimeout(releaseFingers, 0); // after pointerup
+      }, { capture: true, passive: true });
+    }
+  }
+
+  // ---------- Touch layout editor ----------
+  // Sizes are in "units" that scale with the game box. A default position is measured
+  // from a corner; a moved control stores its centre as a fraction of the box.
+
+  const DEFAULTS = {
+    joystick: { w: 3.1, h: 3.1, left: 1.75, bottom: 1.75 },
+    'key-z': { w: 1.35, h: 1.35, right: 0.9, bottom: 0.9 },
+    'key-x': { w: 1.2, h: 1.2, right: 2.4, bottom: 0.9 },
+    'key-shift': { w: 1.2, h: 1.2, right: 0.9, bottom: 2.4 },
+    'key-c': { w: 1.2, h: 1.2, right: 2.4, bottom: 2.4 },
+    'focus-lock': { w: 1.05, h: 1.05, right: 0.9, bottom: 3.75 },
+    'auto-fire': { w: 1.05, h: 1.05, right: 2.4, bottom: 3.75 },
+    esc: { w: 1.3, h: 0.85, right: 0.85, top: 0.65 },
+  };
+
+  let layout = {}; // id -> { x, y, scale }, only for controls the user changed
+  let selected = null;
+  let drag = null;
+
+  function loadLayout() {
+    try {
+      const data = JSON.parse(localStorage.getItem(LAYOUT_KEY)) || {};
+      for (const id of Object.keys(DEFAULTS)) {
+        const item = data[id];
+        if (!item || !Number.isFinite(item.scale)) continue;
+        const placed = Number.isFinite(item.x) && Number.isFinite(item.y);
+        layout[id] = { scale: Math.min(2, Math.max(0.5, item.scale)), ...(placed && { x: item.x, y: item.y }) };
+      }
+    } catch { /* use the defaults */ }
+  }
+
+  function saveLayout() {
+    try { localStorage.setItem(LAYOUT_KEY, JSON.stringify(layout)); } catch { /* not saved */ }
+  }
+
+  const clamp = (value, min, max) => Math.min(Math.max(value, min), Math.max(min, max));
+
+  function placeControl(id) {
+    const area = $('controls');
+    const width = area.clientWidth;
+    const height = area.clientHeight;
+    if (!width || !height) return; // hidden; the ResizeObserver will call again
+
+    const unit = clamp(Math.min(width, height) * 0.095, 34, 72);
+    const base = DEFAULTS[id];
+    const custom = layout[id] || {};
+    const scale = custom.scale || 1;
+    const w = base.w * unit * scale;
+    const h = base.h * unit * scale;
+
+    let cx;
+    let cy;
+    if (custom.x !== undefined) {
+      cx = custom.x * width;
+      cy = custom.y * height;
+    } else {
+      cx = base.left !== undefined ? base.left * unit : width - base.right * unit;
+      cy = base.top !== undefined ? base.top * unit : height - base.bottom * unit;
+    }
+
+    const element = $(id);
+    element.style.width = `${w}px`;
+    element.style.height = `${h}px`;
+    element.style.left = `${clamp(cx - w / 2, 0, width - w)}px`; // always fully on screen
+    element.style.top = `${clamp(cy - h / 2, 0, height - h)}px`;
+    element.style.fontSize = `${unit * scale * (element.classList.contains('toggle') ? 0.25 : 0.34)}px`;
+  }
+
+  function placeAll() {
+    for (const id of Object.keys(DEFAULTS)) placeControl(id);
+  }
+
+  const centreOf = (element) => ({
+    x: element.offsetLeft + element.offsetWidth / 2,
+    y: element.offsetTop + element.offsetHeight / 2,
+  });
+
+  // Keeps the panel from covering the control being worked on.
+  function placeEditor() {
+    const nearTop = selected && centreOf($(selected)).y < $('controls').clientHeight * 0.45;
+    $('editor').classList.toggle('low', Boolean(nearTop));
+  }
+
+  function selectControl(id) {
+    if (selected) $(selected).classList.remove('selected');
+    selected = id;
+    const size = $('size');
+    size.disabled = !id;
+    if (id) {
+      $(id).classList.add('selected');
+      size.value = Math.round((layout[id]?.scale || 1) * 100);
+      $('editor-label').textContent = `${$(id).dataset.name}: ${size.value}%`;
+    } else {
+      size.value = 100;
+      $('editor-label').textContent = 'Tap a button to select it. Drag to move.';
+    }
+    placeEditor();
+  }
+
+  function setEditing(on) {
+    if (on === editing) return;
+    releaseAll();
+    editing = on;
+    drag = null;
+    $('overlay').classList.toggle('editing', on);
+    $('editor').hidden = !on;
+    $('edit-controls').setAttribute('aria-pressed', String(on));
+    selectControl(null);
+    if (!on) saveLayout();
+  }
+
+  function setupEditor() {
+    for (const id of Object.keys(DEFAULTS)) {
+      const element = $(id);
+
+      element.addEventListener('pointerdown', (e) => {
+        if (!editing || drag) return; // one control moves at a time
+        e.preventDefault();
+        selectControl(id);
+        try { element.setPointerCapture(e.pointerId); } catch { /* pointer already gone */ }
+        drag = { id, pointer: e.pointerId, x: e.clientX, y: e.clientY, from: centreOf(element), moved: false };
+      });
+
+      element.addEventListener('pointermove', (e) => {
+        if (!drag || drag.id !== id || drag.pointer !== e.pointerId) return;
+        const dx = e.clientX - drag.x;
+        const dy = e.clientY - drag.y;
+        if (!drag.moved && Math.hypot(dx, dy) < 5) return; // a plain tap must not nudge it
+        drag.moved = true;
+        const width = $('controls').clientWidth;
+        const height = $('controls').clientHeight;
+        const halfW = element.offsetWidth / 2;
+        const halfH = element.offsetHeight / 2;
+        layout[id] = {
+          scale: layout[id]?.scale || 1,
+          x: clamp(drag.from.x + dx, halfW, width - halfW) / width,
+          y: clamp(drag.from.y + dy, halfH, height - halfH) / height,
+        };
+        placeControl(id);
+      });
+
+      element.addEventListener('lostpointercapture', (e) => endDrag(e));
+    }
+
+    function endDrag(e) {
+      if (!drag || drag.pointer !== e.pointerId) return;
+      drag = null;
+      placeEditor();
+      saveLayout();
+    }
+    for (const type of ['pointerup', 'pointercancel']) window.addEventListener(type, endDrag, true);
+    // Drop a drag whose end never arrived.
+    window.addEventListener('pointerdown', (e) => {
+      if (e.pointerType === 'touch' && e.isPrimary) drag = null;
+    }, true);
+
+    $('size').addEventListener('input', () => {
+      if (!selected) return;
+      layout[selected] = { ...layout[selected], scale: Number($('size').value) / 100 };
+      placeControl(selected);
+      $('editor-label').textContent = `${$(selected).dataset.name}: ${$('size').value}%`;
+    });
+    $('size').addEventListener('change', saveLayout);
+
+    $('edit-controls').addEventListener('click', () => setEditing(!editing));
+    $('done-editing').addEventListener('click', () => setEditing(false));
+    $('reset-layout').addEventListener('click', () => {
+      if (!window.confirm('Put every button back to its default place and size?')) return;
+      layout = {};
+      saveLayout();
+      placeAll();
+      selectControl(null);
+    });
+
+    new ResizeObserver(() => { placeAll(); placeEditor(); }).observe($('controls'));
+  }
+
+  // The controls are on screen whenever they are switched on, even before a game
+  // runs, so they can be arranged first.
+  function showOverlay() {
+    releaseAll();
+    const show = $('show-touch').checked;
+    if (!show) setEditing(false);
+    $('overlay').hidden = !show;
+    $('placeholder').hidden = running;
+  }
+
+  function setExpanded(on) {
+    releaseAll();
+    $('game-container').classList.toggle('expanded', on);
+    document.body.classList.toggle('locked', on);
+    $('exit-expand').hidden = !on;
+  }
+
+  function setupTouch() {
+    loadLayout();
+    setupJoystick();
+    setupButtons();
+    setupEditor();
+    guardAgainstStuckFingers();
+    onPointers($('tap-layer'), { down: (e) => tapCanvas(e.clientX, e.clientY) });
+    // While editing, tapping empty space is the one thing that clears the selection.
+    $('tap-layer').addEventListener('pointerdown', (e) => {
+      if (!editing) return;
+      e.preventDefault();
+      if (!drag) selectControl(null);
+    });
+
+    const container = $('game-container');
+    // Stops Safari's zoom, scroll, magnifier and long-press gestures. Pointer events still
+    // fire. The editor and corner buttons are left alone so the slider and taps work.
+    for (const type of ['touchstart', 'touchmove', 'touchend', 'gesturestart', 'gesturechange',
+      'dblclick', 'contextmenu', 'selectstart']) {
+      container.addEventListener(type, (e) => {
+        if (e.target.closest?.('#editor, #edit-controls, #exit-expand')) return;
+        if (e.cancelable) e.preventDefault();
+      }, { passive: false });
+    }
+
+    // Never leave a key stuck when the page loses focus or the screen turns.
+    window.addEventListener('blur', releaseAll);
+    window.addEventListener('pagehide', releaseAll);
+    window.addEventListener('orientationchange', releaseAll);
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) return;
+      releaseAll();
+      if (running) window.FS?.syncfs(false, (error) => { if (error) log(`Wine drive save error: ${error.message || error}`, 'storage'); });
+    });
+    showOverlay();
+  }
+
+  // ---------- Launch, run, stop ----------
+
+  async function launch(event) {
+    event.preventDefault();
+    if (started) return;
+    if (!selection && savedGame === null) {
+      setStatus('There is no saved game. Choose a .zip first.', true);
+      return;
+    }
+    if (!baseImage) startBaseImage(); // retry after an earlier failure
+
+    saveSettings();
+    started = true;
+    lockSetup();
+    showSaved();
+    let engineTouched = false; // after this, only a reload gives a clean start
+
+    try {
+      await startup;
+      if (!(await acquireLock())) {
+        throw new Error('Another tab of this site is installing or running a game. Close it first.');
+      }
+
+      if (selection || savedGame?.legacy) {
+        const installed = await runInstall();
+        // Start the emulator on a fresh page, without the install's leftover memory.
+        try { sessionStorage.setItem(NOTICE_KEY, `Installed and verified ${installed.name}. Tap Launch to play.`); } catch { /* ignore */ }
+        // A reload would cut the base image download short and restart it from zero.
+        if (baseLoading && baseImage) {
+          setStatus('Installed and verified. Waiting for the base Wine image to finish downloading before reloading…');
+          await baseImage.catch(() => {});
+        }
+        setStatus('Installed and verified. Reloading to free memory…');
+        storeLog();
+        started = false;
+        location.reload();
+        return;
+      }
+
+      manifest = await library.current();
+      if (!manifest) {
+        await loadSavedRecord();
+        throw new Error('There is no saved game. Choose a .zip first.');
+      }
+
+      setStatus('Checking Boxedwine files…');
+      await checkFiles();
+      $('base-reload').disabled = true;
+      setStatus('Waiting for the base Wine image…');
+      const rootBytes = await baseImage;
+      engineTouched = true;
+      configureShell(rootBytes);
+      baseImage = null; // the engine has its own reference now
+      setStatus('Loading Boxedwine…');
+      journal.write({ kind: 'load', state: 'running', phase: 'starting' });
+      await loadEngine();
+      engineLoaded = true;
+      checkEngineHooks();
+      await waitUntilReady();
+
+      setStatus('Loading the game into the emulator…');
+      const root = `${Config.d_drive}/${GAME_DIR}`;
+      const report = await Dock.installer.loadIntoDrive({
+        library, manifest, FS: window.FS, root, onProgress: createProgressView(),
+      });
+      journal.clear(); // loading finished, so there is nothing to report next time
+      log(`Game loaded and checked in the emulator drive (${JSON.stringify(report.phaseMs)} ms).`, 'install');
+      $('install-panel').hidden = true;
+      saveSync = Dock.installer.createSaveSync({
+        library, installId: manifest.id, FS: window.FS, root,
+        onSaved: (path, what) => log(`Game file ${what}: ${path}`, 'storage'),
+      });
+      startSaving();
+      $('stop').disabled = false;
+
+      const programs = manifest.programs.map((path) => `/${GAME_DIR}/${path}`).filter((path) => {
+        try { window.FS.stat(`${Config.d_drive}${path}`); return true; } catch { return false; }
+      });
+      if (!programs.length) throw new Error('The installed game has no program left to run.');
+      showPrograms(programs);
+    } catch (error) {
+      journal.clear(); // this failure was handled and is shown to the user
+      if (engineTouched) {
+        if (!engineLoaded) $('base-reload').disabled = true;
+        $('stop').disabled = false;
+      } else {
+        dropLock();
+        unlockSetup();
+      }
+      setStatus(error.message || String(error), true);
+    }
+  }
+
+  // Boxedwine's Wine garbles a program name with Japanese characters when it comes in on
+  // the command line, and then cannot find the file (black screen, "not found" in the
+  // log). So such a program is run from an ASCII-named copy in the same folder. This
+  // does not change how the game opens its own Japanese-named data files; that part
+  // depends on the Japanese locale setting and is not verified.
+  function asciiProgram(path) {
+    const slash = path.lastIndexOf('/');
+    if (!/[^\x00-\x7f]/.test(path.slice(slash + 1))) return path;
+    const alias = `${path.slice(0, slash + 1)}anytouhou-run.exe`;
+    try {
+      window.FS.writeFile(`${Config.d_drive}${alias}`, window.FS.readFile(`${Config.d_drive}${path}`));
+      log(`"${path.slice(slash + 1)}" has non-ASCII characters in its name. Running a copy named anytouhou-run.exe instead.`, 'files');
+      return alias;
+    } catch (error) {
+      log(`Could not make an ASCII-named copy: ${error.message || error}. Using the original name.`, 'error');
+      return path;
+    }
+  }
+
+  function runProgram() {
+    try {
+      // 26R1's own env parameter keeps literal quote marks, so set the value directly.
+      if ($('japanese').checked) Config.envProp = 'LANG=ja_JP.UTF-8';
+      $('placeholder').hidden = true;
+      $('exe-picker').hidden = true;
+      $('fullscreen').disabled = false;
+      log(`Running ${$('exe').value}; resolution ${$('resolution').value}, sound ${$('sound').checked}, Japanese locale ${$('japanese').checked}`);
+      execute(asciiProgram($('exe').value));
+      $('custom').disabled = true;
+      running = true;
+      showOverlay();
+      $('canvas').focus();
+      setStatus('Started.');
+    } catch (error) {
+      setStatus(`Could not start the program: ${error.message}. Press "Stop and reload".`, true);
+    }
+  }
+
+  // A running engine cannot be unloaded, so stopping means saving and reloading.
+  async function stop() {
+    $('stop').disabled = true;
+    releaseAll();
+    if (engineLoaded && window.FS) {
+      setStatus('Saving…');
+      clearInterval(saveTimer);
+      try {
+        await Promise.race([
+          (async () => {
+            await flushSaves(true);
+            await new Promise((resolve, reject) => window.FS.syncfs(false, (e) => (e ? reject(e) : resolve())));
+          })(),
+          new Promise((_, reject) => setTimeout(() => reject(new Error('timed out')), 20000)),
+        ]);
+      } catch (error) {
+        const leave = window.confirm('Saving could not be confirmed. Reload anyway? Recent progress may be lost.');
+        if (!leave) {
+          if (saveSync) startSaving();
+          $('stop').disabled = false;
+          setStatus(`Not reloaded. Save error: ${error.message || error}`, true);
+          return;
+        }
+      }
+    }
+    started = false; // skips the leave-page warning
+    location.reload();
+  }
+
+  // ---------- Refresh site files ----------
+  // Fetches every page file again past the browser's HTTP cache, empties Cache Storage and
+  // removes service workers, then reloads. The saved game, base image, settings and
+  // button layout live in IndexedDB and localStorage, which this does not touch.
+
+  async function refreshSiteFiles() {
+    if (started) {
+      setStatus('Stop the game first ("Stop and reload"), then refresh the site files.', true);
+      return;
+    }
+    if (baseLoading && !window.confirm('The base Wine image is still downloading, and reloading will restart it. Refresh anyway?')) return;
+    $('refresh-files').disabled = true;
+    setStatus('Refreshing the site files…');
+    try {
+      const urls = new Set([ENGINE_JS, ENGINE_WASM, 'coi-serviceworker.js', location.href.split('#')[0]]);
+      for (const el of document.querySelectorAll('script[src], link[rel="stylesheet"]')) {
+        urls.add(el.getAttribute('src') || el.getAttribute('href'));
+      }
+      const results = await Promise.allSettled([...urls].map((url) => fetch(url, { cache: 'reload' })));
+      const failed = results.filter((r) => r.status === 'rejected' || !r.value.ok).length;
+      log(`Fetched ${urls.size - failed} of ${urls.size} page files fresh.`, 'files');
+
+      let removed = 0;
+      if (window.caches) {
+        for (const key of await caches.keys()) { if (await caches.delete(key)) removed++; }
+      }
+      const workers = (await navigator.serviceWorker?.getRegistrations?.()) || [];
+      for (const worker of workers) await worker.unregister();
+      log(`Removed ${removed} cache(s) and ${workers.length} service worker(s).`, 'files');
+      setStatus(failed ? `Reloading (${failed} file(s) could not be refreshed)…` : 'Reloading with fresh files…');
+      storeLog();
+      started = false;
+      location.reload();
+    } catch (error) {
+      $('refresh-files').disabled = false;
+      setStatus(`Could not refresh the site files: ${error.message || error}`, true);
+    }
+  }
+
+  // ---------- Setup ----------
+
+  function init() {
+    setupLogButtons();
+    $('zip').value = '';
+    $('folder').value = '';
+    if (!('webkitdirectory' in $('folder'))) $('folder-label').textContent = 'This browser cannot pick folders. Use a .zip.';
+    $('clear-save').addEventListener('click', clearSavedGame);
+    $('install-cancel').addEventListener('click', () => installAbort?.abort());
+    $('install-report').addEventListener('click', () => {
+      downloadText('anytouhou-install-report.json', JSON.stringify(lastReport, null, 2));
+    });
+    try {
+      lastReport = JSON.parse(localStorage.getItem(REPORT_KEY));
+      const notice = sessionStorage.getItem(NOTICE_KEY);
+      sessionStorage.removeItem(NOTICE_KEY);
+      if (notice) setStatus(notice);
+    } catch { /* storage blocked */ }
+    if (lastReport) {
+      $('install-report').disabled = false;
+      $('install-panel').hidden = false;
+      $('install-phase').textContent = 'Last install report';
+    }
+    startup = recover();
+    // Save the game's files when the page is hidden, which may be the last chance.
+    const saveNow = () => flushSaves(true).catch((error) => log(`Saving failed: ${error.message}`, 'storage'));
+    document.addEventListener('visibilitychange', () => { if (document.hidden) saveNow(); });
+    window.addEventListener('pagehide', saveNow);
+    // Default the overlay on for touch screens; a saved choice overrides this.
+    $('show-touch').checked = navigator.maxTouchPoints > 0;
+    loadSettings();
+    setupTouch();
+    // On a first visit the service worker reloads the page straight away, which would
+    // cut this download short. Launch starts it later if it did not start here.
+    if (window.crossOriginIsolated) startBaseImage();
+    else showBase(0, 'Setting up the page. It reloads once on the first visit.');
+    $('base-reload').addEventListener('click', () => startBaseImage(true));
+    $('refresh-files').addEventListener('click', refreshSiteFiles);
+    $('custom').addEventListener('change', selectProgram);
+    $('show-touch').addEventListener('change', showOverlay);
+
+    $('setup').addEventListener('submit', launch);
+    $('setup').addEventListener('change', saveSettings);
+    $('stop').addEventListener('click', stop);
+    $('run-exe').addEventListener('click', runProgram);
+
+    // iPad Safari: the file dialog must be opened directly from a tap.
+    $('pick-zip').addEventListener('click', () => $('zip').click());
+    $('zip').addEventListener('change', (e) => onZip(e.target.files[0]));
+    $('folder').addEventListener('change', (e) => onFolder(e.target.files));
+
+    const drop = $('drop');
+    drop.addEventListener('dragover', (e) => { e.preventDefault(); drop.classList.add('over'); });
+    drop.addEventListener('dragleave', () => drop.classList.remove('over'));
+    drop.addEventListener('drop', (e) => {
+      e.preventDefault();
+      drop.classList.remove('over');
+      log(`Dropped: ${Array.from(e.dataTransfer.files, (f) => f.name).join(', ')}`, 'files');
+      if (!started) onZip(e.dataTransfer.files[0]);
+    });
+    // A file dropped anywhere else should not navigate away from the page.
+    for (const type of ['dragover', 'drop']) {
+      window.addEventListener(type, (e) => e.preventDefault());
+    }
+
+    $('fullscreen').addEventListener('click', () => setExpanded(true));
+    $('exit-expand').addEventListener('click', () => setExpanded(false));
+
+    window.addEventListener('beforeunload', (e) => {
+      if (started) e.preventDefault();
+    });
+  }
+
+  startLogging();
+  init();
+})();
