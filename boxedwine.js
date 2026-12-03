@@ -1,3 +1,38 @@
+(function () {
+  if (typeof BroadcastChannel === "undefined") return;
+  var ch = new BroadcastChannel("bw-report");
+
+  if (typeof document !== "undefined") {
+    // main page: put worker reports into your Log
+    ch.onmessage = function (e) { console.error(e.data); };
+    return;
+  }
+
+  // engine worker
+  var count = 0;
+  function text(x) {
+    try {
+      if (x && x.stack) return x + "\n" + x.stack;
+      return typeof x === "object" ? JSON.stringify(x) : String(x);
+    } catch (e) { return "[unprintable]"; }
+  }
+  function send(type, args) {
+    if (count++ < 3000) {
+      ch.postMessage("[worker " + type + "] " + Array.from(args).map(text).join(" "));
+    }
+  }
+  ["log", "info", "warn", "error", "trace"].forEach(function (name) {
+    var old = console[name].bind(console);
+    console[name] = function () { send(name, arguments); old.apply(null, arguments); };
+  });
+  globalThis.alert = function (m) { send("alert", [m]); };
+  self.addEventListener("error", function (e) {
+    send("crash", [e.message, e.filename + ":" + e.lineno + ":" + e.colno, e.error]);
+  });
+  self.addEventListener("unhandledrejection", function (e) {
+    send("rejection", [e.reason]);
+  });
+})();
 // include: shell.js
 // include: minimum_runtime_check.js
 (function() {
