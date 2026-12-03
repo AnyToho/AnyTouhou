@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Wine image check</title>
+<body style="font:16px system-ui;padding:16px">
+<p>Choose your boxedwine.zip. It is read on this device only.</p>
+<input type="file" id="f"> <button id="c">Copy result</button>
+<pre id="o" style="white-space:pre-wrap"></pre>
+<script>
+async function report(file) {
+  const tail = new DataView(await file.slice(Math.max(0, file.size - 65558)).arrayBuffer());
+  let e = tail.byteLength - 22;
+  while (e >= 0 && tail.getUint32(e, true) !== 0x06054b50) e--;
+  if (e < 0) throw new Error('Not a zip file');
+  const count = tail.getUint16(e + 10, true), size = tail.getUint32(e + 12, true), off = tail.getUint32(e + 16, true);
+  if (off === 0xffffffff || count === 0xffff) throw new Error('ZIP64 is not handled here');
+  const buf = await file.slice(off, off + size).arrayBuffer(), d = new DataView(buf), names = [];
+  for (let p = 0, i = 0; i < count; i++) {
+    const n = d.getUint16(p + 28, true);
+    names.push(new TextDecoder().decode(new Uint8Array(buf, p + 46, n)));
+    p += 46 + n + d.getUint16(p + 30, true) + d.getUint16(p + 32, true);
+  }
+  const hit = names.filter(x => !x.endsWith('/') && !/mono|\/man\/|gecko/i.test(x) &&
+    /locale|i18n|charmap|gconv|ja_JP|\.(ttf|ttc|otf|fon)(\.link)?$/i.test(x));
+  return [file.name + ': ' + hit.length + ' locale/font entries', ...hit.slice(0, 150)].join('\n');
+}
+if (typeof document !== 'undefined') {
+  const o = document.getElementById('o');
+  document.getElementById('f').onchange = async ev => {
+    try { o.textContent = await report(ev.target.files[0]); } catch (err) { o.textContent = 'Error: ' + err.message; }
+  };
+  document.getElementById('c').onclick = () => navigator.clipboard.writeText(o.textContent);
+}
+</script>
