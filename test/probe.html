@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Probe · sync reads from stored files</title>
+<style>body{font:14px system-ui;margin:12px;background:#111;color:#eee}button{font:inherit;padding:10px 16px;margin:4px 4px 8px 0}textarea{width:100%;height:60vh;background:#000;color:#9f9;font:12px monospace}</style></head>
+<body>
+<h3>Probe: can the page read stored files synchronously without keeping them in memory?</h3>
+<p>This decides if every big game file can be loaded on demand. It writes a 48 MB test file to browser storage, then reads small pieces back with a synchronous request. Takes about 20 seconds. Press Run, then Copy and send me the text.</p>
+<button id="run">Run</button><button id="copy">Copy</button>
+<textarea id="out" readonly></textarea>
+<script>
+const out = document.getElementById('out');
+const log = (t) => { out.value += `${(performance.now() / 1000).toFixed(2)} ${t}\n`; out.scrollTop = out.scrollHeight; };
+const idb = () => new Promise((res, rej) => { const r = indexedDB.open('probe-db', 1); r.onupgradeneeded = () => r.result.createObjectStore('f'); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
+const tx = (db, mode, fn) => new Promise((res, rej) => { const t = db.transaction('f', mode); const q = fn(t.objectStore('f')); t.oncomplete = () => res(q && q.result); t.onerror = () => rej(t.error); t.onabort = () => rej(t.error); });
+function syncRead(blob, start, end) {
+  const url = URL.createObjectURL(blob.slice(start, end));
+  try {
+    const x = new XMLHttpRequest();
+    x.open('GET', url, false);
+    x.overrideMimeType('text/plain; charset=x-user-defined');
+    x.send();
+    const s = x.responseText; const a = new Uint8Array(s.length);
+    for (let i = 0; i < s.length; i++) a[i] = s.charCodeAt(i) & 255;
+    return a;
+  } finally { URL.revokeObjectURL(url); }
+}
+async function run() {
+  out.value = '';
+  log(`${navigator.userAgent}`);
+  log(`crossOriginIsolated=${self.crossOriginIsolated} deviceMemory=${navigator.deviceMemory ?? 'n/a'}`);
+  const SIZE = 48 * 1048576;
+  const data = new Uint8Array(SIZE);
+  for (let i = 0; i < SIZE; i++) data[i] = (i * 7 + 3) & 255;
+  const db = await idb();
+  try {
+    await tx(db, 'readwrite', (s) => s.put(new Blob([data]), 'blob'));
+    log('stored 48 MB as a Blob in IndexedDB: ok');
+  } catch (e) { log(`storing a Blob failed: ${e}`); }
+  let blob = null;
+  try { blob = await tx(db, 'readonly', (s) => s.get('blob')); log(`read the Blob back: ${blob && blob.size} bytes`); } catch (e) { log(`reading the Blob back failed: ${e}`); }
+  if (!blob) { log('no blob; stopping'); return; }
+  for (const [name, size, count] of [['4 KB', 4096, 200], ['64 KB', 65536, 100], ['1 MB', 1048576, 20], ['4 MB', 4194304, 8]]) {
+    try {
+      const t0 = performance.now(); let bad = 0;
+      for (let k = 0; k < count; k++) {
+        const pos = Math.floor(((k * 2654435761) % (SIZE - size)));
+        const a = syncRead(blob, pos, pos + size);
+        if (a.length !== size) { bad++; continue; }
+        for (const j of [0, size >> 1, size - 1]) if (a[j] !== (((pos + j) * 7 + 3) & 255)) bad++;
+      }
+      const ms = performance.now() - t0;
+      log(`sync reads of ${name}: ${count} reads, ${(ms / count).toFixed(2)} ms each, ${(count * size / 1048576 / (ms / 1000)).toFixed(0)} MB/s, wrong: ${bad}`);
+    } catch (e) { log(`sync reads of ${name} failed: ${e && e.name}: ${e && e.message}`); }
+  }
+  try {
+    const t0 = performance.now();
+    const a = syncRead(new Blob([new Uint8Array(1048576)]), 100, 200);
+    log(`sync read from an in-memory Blob: ${a.length} bytes in ${(performance.now() - t0).toFixed(1)} ms`);
+  } catch (e) { log(`in-memory Blob sync read failed: ${e && e.name}`); }
+  await tx(db, 'readwrite', (s) => s.delete('blob')).catch(() => {});
+  log('done (test file removed)');
+}
+document.getElementById('run').onclick = () => run().catch((e) => log(`error ${e}`));
+document.getElementById('copy').onclick = async () => { try { await navigator.clipboard.writeText(out.value); } catch { out.select(); document.execCommand('copy'); } };
+</script></body></html>
