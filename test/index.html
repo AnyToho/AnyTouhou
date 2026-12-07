@@ -1,0 +1,205 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <!-- Must run first: it adds the headers the multi-threaded build needs, then reloads once. -->
+  <script>window.coi = { coepCredentialless: () => true }</script>
+  <script src="../coi-serviceworker.js"></script> <!-- the main site's copy; this folder has none -->
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>TEST · Danmaku Dock</title>
+  <link rel="stylesheet" href="styles.css?v=20261206h">
+  <!-- Order matters. app.js injects boxedwine.js when you press Launch. -->
+  <script src="fsfs.js?v=20261206h" defer></script>
+  <script src="boxedwine-shell.js?v=20261206h" defer></script>
+  <script src="archive.js?v=20261206h" defer></script>
+  <script src="games.js?v=20261206h" defer></script>
+  <script src="storage.js?v=20261206h" defer></script>
+  <script src="installer.js?v=20261206h" defer></script>
+  <script src="app.js?v=20261206h" defer></script>
+</head>
+<body>
+  <header>
+    <h1>Danmaku Dock</h1>
+    <p>Run your own copies of Touhou games in the browser.</p>
+  </header>
+
+  <main>
+    <section id="base-panel" class="panel" aria-labelledby="base-title">
+      <strong id="base-title">Base Wine image</strong>
+      <progress id="base-progress" max="1" value="0" aria-labelledby="base-title"></progress>
+      <p id="base-status" class="hint" aria-live="polite">Checking this browser's cache…</p>
+      <button id="base-reload" type="button">Download again</button>
+      <button id="refresh-files" type="button">Refresh site files</button>
+      <p class="hint">"Refresh site files" clears this site's cached page files and reloads. Your saved game, base image and settings are kept.</p>
+    </section>
+
+    <form id="setup" class="panel">
+      <div id="drop" class="drop">
+        <button id="pick-zip" type="button" class="wide">Tap to choose a .zip</button>
+        <p class="hint">Or drag a .zip here.</p>
+        <input id="zip" type="file" accept=".zip,application/zip,application/x-zip-compressed" hidden>
+        <label class="file"><span id="folder-label">Or choose a game folder (if your browser supports it)</span>
+          <input id="folder" type="file" webkitdirectory multiple>
+        </label>
+        <div class="saved">
+          <p id="saved-name" aria-live="polite">Checking for a saved game…</p>
+          <button id="clear-save" type="button" disabled>Clear Saved Game</button>
+        </div>
+        <p id="picked" class="hint" aria-live="polite"></p>
+      </div>
+
+      <label class="check"><input id="custom" type="checkbox"> <span>Run <code>custom.exe</code> (game settings) instead of the game</span></label>
+
+      <label for="resolution">Screen size</label>
+      <select id="resolution">
+        <option>640x480</option>
+        <option>800x600</option>
+        <option>1024x768</option>
+        <option>1280x960</option>
+      </select>
+
+      <label class="check"><input id="sound" type="checkbox" checked> Sound</label>
+      <label class="check"><input id="japanese" type="checkbox" checked> Japanese locale</label>
+      <label class="check"><input id="show-touch" type="checkbox"> Touch controls</label>
+
+      <div class="actions">
+        <button id="launch" type="submit" class="primary">Launch</button>
+        <button id="stop" type="button" disabled>Stop and reload</button>
+        <button id="jit-save" type="button" hidden>Save Wine-only JIT cache</button>
+      </div>
+    </form>
+
+    <section class="stage-column">
+      <div id="game-container">
+        <canvas id="canvas" width="640" height="480" tabindex="0"></canvas>
+        <!-- Direct3D output. Sits exactly over #canvas and never takes taps. -->
+        <canvas id="boxedwine-webgl-canvas-0" class="boxedwine-webgl-canvas" width="640" height="480"></canvas>
+        <p id="placeholder">Choose a .zip and press Launch.</p>
+
+        <div id="overlay" hidden>
+          <!-- Catches taps so the engine never receives raw touches (which would click twice). -->
+          <div id="tap-layer"></div>
+
+          <div id="controls">
+            <div class="control" id="joystick" data-name="Joystick" role="group" aria-label="Joystick (arrow keys)">
+              <i id="knob"></i>
+            </div>
+            <button type="button" class="pad control" id="key-z" data-name="Z" data-key="KeyZ">Z</button>
+            <button type="button" class="pad control" id="key-x" data-name="X" data-key="KeyX">X<small>bomb</small></button>
+            <button type="button" class="pad control" id="key-c" data-name="C" data-key="KeyC">C</button>
+            <button type="button" class="pad control" id="key-shift" data-name="Shift" data-key="ShiftLeft">Shift</button>
+            <button type="button" class="pad control toggle" id="auto-fire" data-name="Auto fire" aria-pressed="false">Auto<br>fire</button>
+            <button type="button" class="pad control toggle" id="focus-lock" data-name="Focus lock" aria-pressed="false">Focus<br>lock</button>
+            <button type="button" class="pad control" id="esc" data-name="Esc" data-key="Escape">Esc</button>
+          </div>
+
+          <button type="button" id="edit-controls" aria-pressed="false">✎ Edit</button>
+
+          <div id="editor" hidden>
+            <p id="editor-label" aria-live="polite"></p>
+            <input id="size" type="range" min="50" max="200" step="5" value="100" aria-label="Button size" disabled>
+            <div>
+              <button type="button" id="reset-layout">Reset all</button>
+              <button type="button" id="done-editing">Done</button>
+            </div>
+          </div>
+        </div>
+
+        <button type="button" id="exit-expand" hidden>Exit full screen</button>
+      </div>
+
+      <div class="toolbar">
+        <p id="dock-status" role="status" aria-live="polite">Ready.</p>
+        <button id="fullscreen" type="button" disabled>Full screen</button>
+      </div>
+
+      <div id="install-panel" class="panel" hidden>
+        <strong id="install-phase" role="status">Install</strong>
+        <ol id="install-steps">
+          <li data-phase="reading">Reading the archive</li>
+          <li data-phase="validating">Validating</li>
+          <li data-phase="extracting">Extracting</li>
+          <li data-phase="writing">Writing to storage</li>
+          <li data-phase="verifying">Verifying</li>
+          <li data-phase="finalizing">Finalizing</li>
+        </ol>
+        <progress id="install-progress" max="1" value="0" aria-label="Install progress"></progress>
+        <p id="install-detail" class="hint"></p>
+        <div class="log-tools">
+          <button id="install-cancel" type="button" disabled>Cancel install</button>
+          <button id="install-report" type="button" disabled>Download report</button>
+        </div>
+      </div>
+
+      <div id="exe-picker" class="panel" hidden>
+        <label for="exe">Program to run</label>
+        <div class="actions">
+          <select id="exe"></select>
+          <button id="run-exe" type="button" class="primary">Run</button>
+        </div>
+      </div>
+
+      <details class="panel">
+        <summary>Controls and saves</summary>
+        <p>In most of the shooting games: arrow keys move, <kbd>Z</kbd> shoots,
+          <kbd>X</kbd> bombs, <kbd>Shift</kbd> focuses, <kbd>Esc</kbd> pauses.
+</p>
+        <p>Touch controls: slide your thumb on the joystick. "Auto fire" holds Z down;
+          tap Z while it is on to press Z again, for menus and dialogue. "Focus lock"
+          holds Shift. Tapping the game picture elsewhere sends a left click.</p>
+        <p>To rearrange, press "Edit", drag a control, and use the slider to resize it.
+          It stays selected until you tap an empty area. Controls do not send keys while
+          editing, but the game keeps running, so pause it first.</p>
+        <p>One game is saved, only in this browser on this device. To install, choose a
+          zip or folder and press Launch. The page reloads when the install is verified;
+          press Launch again to play. A new install replaces the old game only after it
+          passes verification, and the old game's scores and replays go with it.
+          To keep them, press Launch without choosing files. Changed game files are
+          saved every few seconds. Quit from the game's menu, wait a few seconds, then
+          press "Stop and reload". Clearing site data deletes everything.</p>
+      </details>
+
+      <details class="panel" open>
+        <summary>Log</summary>
+        <div class="log-tools">
+          <button id="log-copy" type="button">Copy all</button>
+          <button id="log-download" type="button">Download</button>
+          <button id="log-clear" type="button">Clear log</button>
+        </div>
+        <textarea id="log-view" rows="16" readonly wrap="off" spellcheck="false" aria-label="Log"></textarea>
+      </details>
+    </section>
+  </main>
+
+  <footer>
+    Unofficial fan project. No game files are included; use copies you own.
+  </footer>
+
+  <!-- Elements that boxedwine-shell.js (26R2) expects. They are not part of the UI.
+       Its own #dropzone is kept separate because it copies zips without unpacking them. -->
+  <div hidden>
+    <textarea id="output"></textarea>
+    <div id="dropzone"></div>
+    <div id="spinner"></div>
+    <div id="status"></div>
+    <progress id="progress" max="100" value="0"></progress>
+    <button id="startbtn" type="button" style="display: none">Start</button>
+    <button id="uploadbtn" type="button" style="display: none"></button>
+    <button id="downloadbtn" type="button" style="display: none"></button>
+    <span id="sound-checkbox"><input id="soundToggle" type="checkbox"></span>
+    <input id="showConsole" type="checkbox" checked>
+    <a id="modalLink"></a>
+    <a id="modalLinkExe"></a>
+    <a id="openModalExeClick"></a>
+    <div id="message"></div>
+    <div id="items"></div>
+    <div id="tree"></div>
+    <div id="loadStatus"></div>
+    <input id="selectedItem" type="text">
+    <select id="cdromdisc" style="display: none"></select>
+    <button id="cdromejectbtn" type="button" style="display: none">Eject</button>
+    <button id="savejitbtn" type="button" style="display: none">Save JIT Cache</button>
+    <input id="pointerLock" type="checkbox">
+  </div>
+</body>
+</html>
