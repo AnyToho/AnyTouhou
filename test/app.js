@@ -1,0 +1,2886 @@
+'use strict';
+
+// Some engine builds keep their memory in a private variable. Remember it when the engine's
+// WebAssembly module is created so the memory reporter can still see how big it is.
+(() => {
+  const keep = (result) => {
+    try {
+      const instance = result && (result.instance || result);
+      const memory = instance && instance.exports && instance.exports.memory;
+      if (memory instanceof WebAssembly.Memory) window.__dockEngineMemory = memory;
+    } catch { /* not the engine */ }
+    return result;
+  };
+  for (const name of ['instantiate', 'instantiateStreaming']) {
+    const original = WebAssembly[name];
+    if (typeof original !== 'function') continue;
+    WebAssembly[name] = function (...args) { return original.apply(this, args).then(keep); };
+  }
+})();
+
+// Launcher for the Boxedwine 26R2 multiThreadedJit web build (Direct3D 9 and below through WebGL).
+// Needs archive.js, games.js, storage.js and installer.js to be loaded first.
+// Wrapped in a function because boxedwine-shell.js defines many globals (select, files, execute…).
+(() => {
+  // Engine files sit next to index.html. Paths are relative, so project pages work too.
+  // Test switches, all optional, set in the page address (for example ?engine=jit&glthread=0):
+  //   engine=jit (default) | multiThreadedJit | multiThreaded | release | jitLegacy | jitLegacyNoTail | releaseLegacy   which engine build to run.
+  //                   jitLegacy is picked automatically in browsers without the newer exception format (Safari before 18.4).
+  //   glthread=0      draw Direct3D on the main thread instead of the engine's GL thread
+  //   autopilot=1     hide the picture and play by itself (menus, then shooting and moving about) for autominutes=N minutes (default 4) after autowait=N seconds (default 45); for recording the JIT cache without watching
+  //   record=1        record the JIT cache; a button then saves a Wine-only copy (see saveJitCache)
+  //   lazy=1          keep the game's big files (music and so on) in browser storage and read them when the game asks, not in memory (see createLazyFiles); lazybgm=1 means the same
+  //   lazycache=N     with lazy: MB of recently read blocks kept in memory (default 16)
+  //   lazymin=N       with lazy: only files of at least N KB are lazy (default 4096)
+  //   glstats=1       count WebGL calls, frame copies and emulated instructions per frame; "[gl]" lines every 5 s (see installGlStats)
+  //   skipFrameFPS=N  the engine's own frame-skip option (0 to 50)
+  //   audioFreq=22050 sound mix rate in Hz (the shell accepts 11025 or 22050)
+  //   cpu=p2|p3       report an older Pentium II or III instead of the default CPU
+  //   wasmModuleBroker=0   turn off the engine's JIT module broker
+  //   safe-memory=true     the engine's slower, safer memory mode
+  //   disableWasmJitForWrittenCode=true   do not JIT code a program writes itself
+  // The log also gets a "[memory]" line whenever the memory use changes by 8 MB or more (see startMemoryReporter).
+  const PAGE_PARAMS = new URLSearchParams(location.search);
+  const ENGINE_VARIANTS = ['multiThreadedJit', 'multiThreaded', 'jit', 'release', 'jitLegacy', 'jitLegacyNoTail', 'releaseLegacy'];
+  const LEGACY_VARIANTS = ['jitLegacy', 'jitLegacyNoTail', 'releaseLegacy']; // made with the older exception format
+  // Which WebAssembly exception format this browser understands. These are two tiny modules that
+  // only validate where the format is known: one returns an exnref value (Chrome/Edge 137+, Firefox
+  // 131+, Safari 18.4+), the other uses the older try block (Chrome 95+, Firefox 100+, Safari 15.2+).
+  const wasmValid = (bytes) => { try { return WebAssembly.validate(new Uint8Array(bytes)); } catch (error) { return false; } };
+  const HEAD = [0, 97, 115, 109, 1, 0, 0, 0];
+  const SUPPORTS_NEW_EH = wasmValid([...HEAD, 1, 5, 1, 96, 0, 1, 105]);
+  const SUPPORTS_OLD_EH = wasmValid([...HEAD, 1, 4, 1, 96, 0, 0, 3, 2, 1, 0, 10, 7, 1, 5, 0, 6, 64, 11, 11]);
+  // Browsers without the newer format get the single-thread JIT build made with the older one.
+  let VARIANT = ENGINE_VARIANTS.includes(PAGE_PARAMS.get('engine')) ? PAGE_PARAMS.get('engine') : 'jit';
+  if (!SUPPORTS_NEW_EH && !LEGACY_VARIANTS.includes(VARIANT)) VARIANT = 'jitLegacy';
+  // Flat file names, so every file can be uploaded without folders.
+  const RECORDING = PAGE_PARAMS.get('record') === '1'; // test switch: record the JIT cache
+  const AUTOPILOT = PAGE_PARAMS.get('autopilot') === '1'; // test switch: hide the picture and play by itself
+  if (AUTOPILOT) document.documentElement.classList.add('blind');
+  const ENGINE_BASE = { multiThreadedJit: 'boxedwine', jitLegacy: 'boxedwine-jit-legacy', jitLegacyNoTail: 'boxedwine-jit-legacy-notail', releaseLegacy: 'boxedwine-release-legacy' }[VARIANT] || `boxedwine-${VARIANT}`;
+  const ENGINE_JS = `${ENGINE_BASE}.js`;
+  // Each engine build gets its own JIT cache file; the page asks for that one first (see the fetch hook).
+  const JIT_CACHE_FILE = `wasm-jit-modules-${VARIANT}.zip`;
+  const ENGINE_WASM = `${ENGINE_BASE}.wasm`;
+  const SHELL_JS = 'boxedwine-shell.js'; // loaded by index.html
+  const ROOT_ZIP = 'boxedwine.zip';      // name the engine sees
+  const ROOT_ZIP_URL = 'https://huggingface.co/datasets/AnyToho/boxedwine-base/resolve/main/TinyCore15Wine11.0-web-ja.zip';
+  const ROOT_ZIP_APPROX_BYTES = 102.3e6;  // used only if the server sends no length
+  const CACHE_DB = 'danmaku-dock-cache';
+  const CACHE_STORE = 'files';
+  const LAYOUT_KEY = 'danmaku-dock-touch-layout';
+
+  // The game drive is plain memory now; the installed game lives in storage.js's
+  // library. The Wine drive is still an IDBFS database with this name.
+  const GAME_DRIVE = '/d_drive-game';
+  const WINE_ROOT = '/root-w11'; // new name: the Wine 6.0 prefix in '/root-game' must not be reused
+  const OLD_DATABASES = /^\/(d_drive|root)-(game|other|th\d\d)$/; // made by earlier versions
+  const OLD_RECORD_KEY = 'saved-game';
+  const GAME_DIR = 'game';
+  const MAIN_EXE = /^(th\d{2,3}e?|東方紅魔郷)\.exe$/i;
+  const REPORT_KEY = 'anytouhou-last-report';
+  const NOTICE_KEY = 'anytouhou-notice';
+  const LOCK_NAME = 'anytouhou-library';
+  const SAVE_EVERY_MS = 3000;
+  const LOG_KEY = 'danmaku-dock-log';
+  const LOG_MAX = 20000;        // lines kept for Copy and Download
+  const LOG_HEAD = 4000;        // the first lines are never trimmed, so the start of a run survives
+  const LOG_SHOWN = 3000;       // lines shown on screen
+
+  const SETTINGS_KEY = 'danmaku-dock-settings';
+  const SAVED_FIELDS = ['resolution', 'sound', 'japanese', 'custom', 'show-touch'];
+  const READY_TIMEOUT_MS = 5 * 60 * 1000;
+
+  const $ = (id) => document.getElementById(id);
+
+  let selection = null; // { type: 'zip', file } or { type: 'folder', files: [{ file, path }] }
+  let started = false;  // the engine can only be started once per page load
+  let engineLoaded = false;
+  let baseLoading = false;
+  let savedGame;          // { name, legacy? }; null = none, undefined = unknown
+  let leftovers = false;  // data from earlier versions that Clear Saved Game removes
+  let manifest = null;    // the install loaded into the emulator
+  let saveSync = null;
+  let saveTimer = null;
+  let installAbort = null;
+  let lastReport = null;
+  let startup = Promise.resolve();
+  let exeList = [];
+  let running = false;    // true once a program has been started
+  let baseImage = null;   // Promise<Uint8Array> for boxedwine.zip
+
+  // ---------- JIT cache read on demand ----------
+  // The engine's own loader unpacks every block of wasm-jit-modules.zip at start-up (and, in the
+  // single-thread builds, compiles every one of them at once). For 18,720 blocks that is 130 MB of
+  // raw bytes plus the compiled copies, and it kills an iPad tab before the game starts. While the
+  // game runs the engine only asks for a block by name (Module.wasmJitCache.get(key)) when it is
+  // about to translate that code. So the page unpacks the cache once into browser storage (disk),
+  // answers the engine's own request for the zip with "not found", and gives the engine a Map that
+  // reads a block from storage at the moment it is asked for. ?jitcache=eager keeps the engine's
+  // loader, ?jitcache=off uses no cache, ?jitcache=reload unpacks the zip again.
+  const LAZY_JIT_DB = 'anytouhou-jit-cache';
+  const LAZY_JIT_PACK = 4 * 1048576;      // blocks are stored in packs of about this size
+  const LAZY_JIT_WINDOW = 96 * 1024;      // a read from storage brings this much (about 14 blocks)
+  // Every block the engine takes from the cache becomes its own wasm module. The engine's normal
+  // translation merges about 15 blocks into one module (21,000 blocks in ~1,450 modules), so serving
+  // all 18,720 blocks on its own made an iPad tab die with ~9,500 modules, at the game menu. Only
+  // the largest blocks, the ones that cost most to translate, are served; ?jitmax=N sets how many.
+  const LAZY_JIT_MAX = PAGE_PARAMS.get('jitmax') === 'all' ? Infinity : (Number(PAGE_PARAMS.get('jitmax')) > 0 ? Math.floor(Number(PAGE_PARAMS.get('jitmax'))) : 2000);
+  const LAZY_JIT_FORMAT = 2;              // stored index layout; a different number means unpack again
+  const LAZY_JIT_BATCH = 48;              // blocks inflated at the same time while unpacking
+  const LAZY_JIT_VARIANTS = ['jit', 'jitLegacy', 'jitLegacyNoTail']; // single-thread builds; the others register blocks natively
+  const JIT_NAME = /^(v\d+-[0-9a-f]+-[0-9a-f]+)\.wasm$/;
+  const lazyJit = {
+    mode: ['eager', 'off', 'reload', 'flat'].includes(PAGE_PARAMS.get('jitcache')) ? PAGE_PARAMS.get('jitcache') : 'lazy',
+    block: false, // true: the engine's own request for the zip gets "not found"
+    grouped: '', // name of the merged cache the engine loads itself, when there is one
+    ready: false, blocks: 0, served: 0, reads: 0, windowHits: 0, bytes: 0, ms: 0, failures: 0, consecutive: 0, pauseUntil: 0, timer: null, shown: '',
+  };
+  if (lazyJit.mode === 'off') lazyJit.block = true;
+  const lazyMapSize = Object.getOwnPropertyDescriptor(Map.prototype, 'size').get;
+
+  // Reads a piece of a stored Blob at once (the same trick the lazy game files use).
+  function jitSyncRead(blob, start, end) {
+    const url = URL.createObjectURL(blob.slice(start, end));
+    try {
+      const request = new XMLHttpRequest();
+      request.open('GET', url, false);
+      request.overrideMimeType('text/plain; charset=x-user-defined'); // one character per byte
+      request.send();
+      const text = request.responseText;
+      if (text.length !== end - start) throw new Error(`short read (${text.length} of ${end - start})`);
+      const out = new Uint8Array(text.length);
+      for (let i = 0; i < text.length; i++) out[i] = text.charCodeAt(i) & 255;
+      return out;
+    } finally {
+      URL.revokeObjectURL(url);
+    }
+  }
+
+  // Looks like the engine's Map, but a block that is not in memory is read from storage on get().
+  class LazyJitMap extends Map {
+    constructor(index, packs) {
+      super();
+      this.packs = []; // the stored packs; a read never spans two of them
+      let start = 0;
+      for (const blob of packs) { this.packs.push({ start, end: start + blob.size, blob }); start += blob.size; }
+      this.pending = new Map(); // key -> [offset, length] of blocks that are only in storage
+      this.windows = [];        // the last few pieces read from storage, newest first
+      // The blocks with the most operations come first; only the first LAZY_JIT_MAX are served.
+      const ranked = index.slice().sort((a, b) => (b[3] - a[3]) || (b[2] - a[2]));
+      for (const [key, offset, length] of ranked.slice(0, LAZY_JIT_MAX)) this.pending.set(key, [offset, length]);
+    }
+
+    get size() { return lazyMapSize.call(this) + this.pending.size; }
+
+    has(key) { return super.has(key) || this.pending.has(key); }
+
+    // A stored read costs about the same for 100 bytes as for 50 KB, and blocks of one function sit
+    // next to each other (the store is sorted by address), so each read brings a window of neighbours.
+    read(offset, length) {
+      for (let i = 0; i < this.windows.length; i++) {
+        const w = this.windows[i];
+        if (offset >= w.start && offset + length <= w.start + w.bytes.length) {
+          if (i) { this.windows.splice(i, 1); this.windows.unshift(w); }
+          lazyJit.windowHits++;
+          return w.bytes.slice(offset - w.start, offset - w.start + length);
+        }
+      }
+      const pack = this.packs.find((p) => offset >= p.start && offset + length <= p.end);
+      if (!pack) throw new Error(`block at ${offset} is outside the stored packs`);
+      if (length >= LAZY_JIT_WINDOW) return jitSyncRead(pack.blob, offset - pack.start, offset - pack.start + length);
+      const start = Math.max(pack.start, offset - LAZY_JIT_WINDOW / 4);
+      const end = Math.min(pack.end, Math.max(offset + length, start + LAZY_JIT_WINDOW));
+      const bytes = jitSyncRead(pack.blob, start - pack.start, end - pack.start);
+      this.windows.unshift({ start, bytes });
+      if (this.windows.length > 4) this.windows.pop();
+      return bytes.slice(offset - start, offset - start + length);
+    }
+
+    get(key) {
+      const own = super.get(key);
+      if (own !== undefined) return own;
+      const where = this.pending.get(key);
+      const started = performance.now();
+      if (!where || started < lazyJit.pauseUntil) return undefined;
+      try {
+        const bytes = this.read(where[0], where[1]);
+        lazyJit.reads++;
+        lazyJit.bytes += bytes.length;
+        lazyJit.ms += performance.now() - started;
+        lazyJit.consecutive = 0;
+        return bytes;
+      } catch (error) {
+        // A browser can refuse stored reads for a moment when very many come with no pause at all
+        // (the cleanup of finished requests waits for the page's next turn). The engine translates
+        // that code itself, and storage is left alone for a short while before the next try.
+        lazyJit.failures++;
+        lazyJit.consecutive++;
+        lazyJit.pauseUntil = started + Math.min(250 * lazyJit.consecutive, 5000);
+        if (lazyJit.failures <= 3) log(`JIT cache: could not read block ${key} from storage: ${error.message || error}`, 'jit');
+        return undefined;
+      }
+    }
+
+    // Blocks the engine translated itself are not kept: it only stores them for a later export,
+    // and keeping about 140 MB of them in memory is what made recording heavy.
+    set(key) { this.pending.delete(key); return this; }
+
+    delete(key) { const was = this.pending.delete(key); return super.delete(key) || was; }
+
+    clear() { super.clear(); } // the stored blocks stay; the shell clears the Map once at start-up
+  }
+
+  function installLazyJitMap(map) {
+    let current = map;
+    Object.defineProperty(Module, 'wasmJitCache', {
+      configurable: true,
+      enumerable: true,
+      get: () => current,
+      set: (value) => {
+        if (value !== map && value instanceof Map) for (const [k, v] of value) map.set(k, v);
+        current = map; // the shell makes a fresh Map at start-up; the stored blocks must stay in use
+      },
+    });
+    lazyJit.timer = setInterval(() => {
+      const text = `${lazyJit.reads} of ${lazyJit.served} served blocks used (${lazyJit.windowHits} from the last storage read, ${(lazyJit.bytes / 1048576).toFixed(1)} MB, ${Math.round(lazyJit.ms)} ms waiting in total, ${lazyJit.failures} failures)`;
+      if (text !== lazyJit.shown) { lazyJit.shown = text; log(`JIT cache on demand: ${text}`, 'jit'); }
+    }, 15000);
+  }
+
+  function lazyJitDb() {
+    return new Promise((resolve, reject) => {
+      const request = indexedDB.open(LAZY_JIT_DB, 1);
+      request.onupgradeneeded = () => { request.result.createObjectStore('packs'); request.result.createObjectStore('meta'); };
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+  }
+
+  // One transaction; resolves when it has committed. fn(stores) may return a request to read.
+  function lazyJitTx(db, names, mode, fn) {
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(names, mode);
+      let request;
+      tx.oncomplete = () => resolve(request ? request.result : undefined);
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error || new Error('storage write was aborted'));
+      request = fn(...names.map((name) => tx.objectStore(name)));
+    });
+  }
+
+  function readZipDirectory(bytes) {
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    let end = -1;
+    for (let i = bytes.length - 22; i >= Math.max(0, bytes.length - 65557); i--) {
+      if (view.getUint32(i, true) === 0x06054b50) { end = i; break; }
+    }
+    if (end < 0) throw new Error('This is not a complete zip file.');
+    const count = view.getUint16(end + 10, true);
+    let at = view.getUint32(end + 16, true);
+    const decoder = new TextDecoder();
+    const list = [];
+    for (let n = 0; n < count; n++) {
+      if (view.getUint32(at, true) !== 0x02014b50) throw new Error('The zip file directory is damaged.');
+      const nameLength = view.getUint16(at + 28, true);
+      const local = view.getUint32(at + 42, true);
+      const entry = {
+        method: view.getUint16(at + 10, true),
+        packed: view.getUint32(at + 20, true),
+        size: view.getUint32(at + 24, true),
+        name: decoder.decode(bytes.subarray(at + 46, at + 46 + nameLength)),
+        start: 0,
+      };
+      entry.start = local + 30 + view.getUint16(local + 26, true) + view.getUint16(local + 28, true);
+      list.push(entry);
+      at += 46 + nameLength + view.getUint16(at + 30, true) + view.getUint16(at + 32, true);
+    }
+    return list;
+  }
+
+  async function inflateEntry(bytes, entry) {
+    const packed = bytes.subarray(entry.start, entry.start + entry.packed);
+    if (entry.method === 0) return packed.slice();
+    if (entry.method !== 8) throw new Error(`${entry.name}: unsupported zip method ${entry.method}`);
+    const stream = new Blob([packed]).stream().pipeThrough(new DecompressionStream('deflate-raw'));
+    return new Uint8Array(await new Response(stream).arrayBuffer());
+  }
+
+  // Which cache file is there, and what identifies this version of it.
+  async function findJitCacheFile() {
+    for (const name of [JIT_CACHE_FILE, 'wasm-jit-modules.zip']) {
+      const url = new URL(name, location.href); // a URL object, so the fetch hook leaves it alone
+      try {
+        const head = await fetch(url, { method: 'HEAD', cache: 'no-cache' });
+        if (!head.ok) continue;
+        const stamp = ['content-length', 'etag', 'last-modified'].map((h) => head.headers.get(h) || '').join('|');
+        return { url, name, stamp };
+      } catch (error) {
+        log(`JIT cache: could not check ${name}: ${error.message || error}`, 'jit');
+      }
+    }
+    return null;
+  }
+
+  async function lazyJitLoadStored(db, file) {
+    const info = await lazyJitTx(db, ['meta'], 'readonly', (meta) => meta.get('info'));
+    if (!info || info.complete !== true || info.format !== LAZY_JIT_FORMAT || info.stamp !== file.stamp || info.variant !== VARIANT) return null;
+    const packs = await lazyJitTx(db, ['packs'], 'readonly', (store) => store.getAll());
+    if (packs.length !== info.packs || packs.reduce((sum, blob) => sum + blob.size, 0) !== info.bytes) return null;
+    const text = await lazyJitTx(db, ['meta'], 'readonly', (meta) => meta.get('index'));
+    return { packs, index: JSON.parse(text), info };
+  }
+
+  async function lazyJitImport(db, file) {
+    setStatus(`Unpacking the JIT cache into browser storage (one time, ${file.name})…`);
+    const started = performance.now();
+    const response = await fetch(file.url, { cache: 'no-cache' });
+    if (!response.ok) throw new Error(`${file.name}: HTTP ${response.status}`);
+    const zip = new Uint8Array(await response.arrayBuffer());
+    log(`JIT cache: downloaded ${file.name}, ${(zip.length / 1048576).toFixed(1)} MB`, 'jit');
+    const everything = readZipDirectory(zip);
+    const list = everything.filter((entry) => JIT_NAME.test(entry.name) && entry.size > 0);
+    if (!list.length) throw new Error('The zip has no JIT blocks in it.');
+    const operations = new Map(); // key -> number of operations in the block
+    const manifestEntry = everything.find((entry) => entry.name === 'boxedwine-jit-manifest.json');
+    if (manifestEntry) {
+      try {
+        const text = new TextDecoder().decode(await inflateEntry(zip, manifestEntry));
+        for (const row of JSON.parse(text).entries || []) operations.set(row.key, row.opCount || 0);
+      } catch (error) {
+        log(`JIT cache: could not read the block list (${error.message || error}); blocks will be chosen by size`, 'jit');
+      }
+    }
+    await lazyJitTx(db, ['packs', 'meta'], 'readwrite', (packs, meta) => { packs.clear(); return meta.clear(); });
+    const index = [];
+    let parts = [];
+    let partBytes = 0;
+    let offset = 0;
+    let packCount = 0;
+    const flush = async () => {
+      if (!parts.length) return;
+      const blob = new Blob(parts);
+      parts = [];
+      partBytes = 0;
+      const number = packCount++;
+      await lazyJitTx(db, ['packs'], 'readwrite', (packs) => packs.put(blob, number));
+    };
+    let shown = -1;
+    for (let at = 0; at < list.length; at += LAZY_JIT_BATCH) {
+      const batch = list.slice(at, at + LAZY_JIT_BATCH);
+      const done = await Promise.all(batch.map((entry) => inflateEntry(zip, entry)));
+      for (let i = 0; i < batch.length; i++) {
+        if (done[i].length !== batch[i].size) throw new Error(`${batch[i].name} unpacked to the wrong size`);
+        const key = batch[i].name.replace(JIT_NAME, '$1');
+        index.push([key, offset, done[i].length, operations.get(key) ?? Math.round(done[i].length / 40)]);
+        offset += done[i].length;
+        partBytes += done[i].length;
+        parts.push(done[i]);
+      }
+      if (partBytes >= LAZY_JIT_PACK) await flush();
+      const percent = Math.floor(((at + batch.length) / list.length) * 100);
+      if (percent >= shown + 10) { shown = percent; setStatus(`Unpacking the JIT cache into browser storage: ${percent}%`); }
+    }
+    await flush();
+    await lazyJitTx(db, ['meta'], 'readwrite', (meta) => { meta.put(JSON.stringify(index), 'index'); return meta.put({ complete: true, format: LAZY_JIT_FORMAT, stamp: file.stamp, variant: VARIANT, packs: packCount, bytes: offset, blocks: index.length, savedAt: new Date().toISOString() }, 'info'); });
+    log(`JIT cache: unpacked ${index.length} blocks (${(offset / 1048576).toFixed(1)} MB) into ${packCount} stored packs in ${Math.round(performance.now() - started)} ms`, 'jit');
+    return lazyJitLoadStored(db, file);
+  }
+
+  // Runs before the engine is loaded. After it, the engine's own request for the zip gets "not found".
+  // With a JIT cache the engine compiles every block in its relocatable form, and in that form
+  // the emulated Wine server writes broken registry files when it saves them: key names and text
+  // values drop out of system.reg after a few hundred lines. The next start then loads a registry
+  // without the sound device classes (err:ole ... not registered, no sound). Wine reads the clean
+  // copy fine, so before each start the saved copies are removed and Wine uses the ones in the
+  // base image again. The registry presets are applied on every run anyway.
+  const SAVED_REGISTRY_FILES = ['system.reg', 'user.reg', 'userdef.reg'].map((f) => `${WINE_ROOT}/home/username/.wine/${f}`);
+  async function discardSavedRegistry() {
+    if (!window.indexedDB) return;
+    try {
+      let neverSaved = false;
+      const db = await new Promise((resolve, reject) => {
+        const request = indexedDB.open(WINE_ROOT);
+        request.onupgradeneeded = () => { neverSaved = true; request.transaction.abort(); }; // nothing saved yet: do not create an empty database
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => (neverSaved ? resolve(null) : reject(request.error || new Error('not available')));
+        request.onblocked = () => reject(new Error('blocked'));
+      });
+      if (!db) { log('Wine registry: nothing saved yet, Wine starts from the registry of the base image', 'jit'); return; }
+      try {
+        if (!db.objectStoreNames.contains('FILE_DATA')) return;
+        const removed = await new Promise((resolve, reject) => {
+          const tx = db.transaction('FILE_DATA', 'readwrite');
+          const store = tx.objectStore('FILE_DATA');
+          const found = [];
+          for (const key of SAVED_REGISTRY_FILES) {
+            const get = store.get(key);
+            get.onsuccess = () => {
+              if (get.result === undefined) return;
+              const size = get.result.contents ? (get.result.contents.length || get.result.contents.byteLength || 0) : 0;
+              found.push(`${key.split('/').pop()} ${Math.round(size / 1024)} KB`);
+              store.delete(key);
+            };
+          }
+          tx.oncomplete = () => resolve(found);
+          tx.onerror = () => reject(tx.error);
+          tx.onabort = () => reject(tx.error || new Error('aborted'));
+        });
+        log(removed.length
+          ? `Wine registry: removed the saved copies (${removed.join(', ')}); Wine starts from the clean registry of the base image`
+          : 'Wine registry: no saved copies, Wine starts from the registry of the base image', 'jit');
+      } finally {
+        db.close();
+      }
+    } catch (error) {
+      log(`Wine registry: could not remove the saved copies (${error && error.message || error}); sound may be missing`, 'jit');
+    }
+  }
+
+  async function prepareLazyJit() {
+    if (lazyJit.mode === 'eager' || lazyJit.mode === 'off' || RECORDING || !LAZY_JIT_VARIANTS.includes(VARIANT)) {
+      log(`JIT cache: ${lazyJit.mode === 'off' ? 'switched off' : RECORDING ? 'recording, nothing is replayed' : lazyJit.mode === 'eager' || !LAZY_JIT_VARIANTS.includes(VARIANT) ? 'the engine loads it itself' : ''}`, 'jit');
+      return;
+    }
+    // A merged ("grouped") cache is the engine's own format: a few hundred modules instead of one per
+    // block. When wasm-jit-grouped-<engine>.zip is there the engine loads it itself.
+    if (lazyJit.mode !== 'flat' && lazyJit.mode !== 'reload') {
+      try {
+        const name = `wasm-jit-grouped-${VARIANT}.zip`;
+        const head = await fetch(new URL(name, location.href), { method: 'HEAD', cache: 'no-cache' });
+        if (head.ok) {
+          lazyJit.grouped = name;
+          log(`JIT cache: ${name} (${((Number(head.headers.get('content-length')) || 0) / 1048576).toFixed(1)} MB, merged modules) is loaded by the engine itself; ?jitcache=flat uses the one-block-per-module cache instead`, 'jit');
+          return;
+        }
+      } catch (error) {
+        log(`JIT cache: could not check for a merged cache: ${error.message || error}`, 'jit');
+      }
+    }
+    let db = null;
+    try {
+      if (typeof DecompressionStream !== 'function') throw new Error('this browser cannot unpack zip data');
+      if (!(typeof XMLHttpRequest === 'function' && (() => { try { const t = jitSyncRead(new Blob([new Uint8Array([1, 2, 3, 4])]), 1, 3); return t.length === 2 && t[0] === 2 && t[1] === 3; } catch { return false; } })())) {
+        throw new Error('this browser cannot read stored data on demand');
+      }
+      const file = await findJitCacheFile();
+      if (!file) { log('JIT cache: no cache file next to the page, the game translates code itself', 'jit'); return; }
+      lazyJit.block = true; // from here on the engine must never load the zip itself
+      db = await lazyJitDb();
+      let stored = lazyJit.mode === 'reload' ? null : await lazyJitLoadStored(db, file);
+      if (stored) log(`JIT cache: ${stored.index.length} blocks already unpacked in browser storage (${file.name})`, 'jit');
+      else stored = await lazyJitImport(db, file);
+      if (!stored) throw new Error('the stored cache did not pass its check after unpacking');
+      lazyJit.blocks = stored.index.length;
+      const map = new LazyJitMap(stored.index, stored.packs);
+      installLazyJitMap(map);
+      lazyJit.ready = true;
+      lazyJit.served = map.pending.size;
+      const servedBytes = [...map.pending.values()].reduce((sum, where) => sum + where[1], 0);
+      log(`JIT cache: ${map.pending.size} of ${lazyJit.blocks} blocks (the largest ones, ${(servedBytes / 1048576).toFixed(1)} MB) are read from browser storage when the engine asks for them (nothing is loaded up front; ?jitmax=N changes the number, ?jitmax=all serves every block)`, 'jit');
+    } catch (error) {
+      log(`JIT cache: could not prepare it (${error.message || error}). The game runs without the cache.`, 'error');
+    } finally {
+      try { db?.close(); } catch { /* ignore */ }
+    }
+  }
+
+  // ---------- Log ----------
+  // Collects everything this page can observe. Set up first so later code is covered.
+
+  const entries = [];
+  let unshown = false;
+  let flushTimer = null;
+  let storeTimer = null;
+
+  function describe(value) {
+    if (typeof value === 'string') return value;
+    if (value instanceof Error) return `${value.name}: ${value.message}\n${value.stack || ''}`;
+    if (typeof value === 'object' && value !== null) {
+      try { return JSON.stringify(value); } catch { /* circular or unserialisable */ }
+    }
+    return String(value);
+  }
+
+
+  // ?glstats=1 (test switch): counts the WebGL calls the emulated Direct3D layer makes and the copy of
+  // every finished frame to the visible canvas (the engine does that with a 2D drawImage), and logs a
+  // summary every 5 seconds as "[gl]" lines. Together with the engine's own "[MIPS]" line this gives
+  // the number of emulated instructions per frame. Counting adds a little work of its own, so frame
+  // rates are a bit lower with it switched on; compare runs that both have it on.
+  const GLSTATS = PAGE_PARAMS.get('glstats') === '1';
+  const glStatsMips = { raw: 0, avg: 0 };
+  let glStatsLastPresentRate = 0;
+  const GL_CATEGORIES = ['draw', 'clear', 'program', 'uniform', 'state', 'buffer', 'bufferData', 'texUpload', 'texState', 'fbo', 'read', 'compile', 'sync', 'query', 'other'];
+  function glCategory(name) {
+    if (/^(draw|multiDraw)/.test(name)) return 'draw';
+    if (/^clear(Buffer|$)/.test(name)) return 'clear';
+    if (name === 'useProgram') return 'program';
+    if (/^uniform/.test(name)) return 'uniform';
+    if (/^(compileShader|linkProgram|shaderSource|createShader|createProgram|attachShader|detachShader|deleteShader|deleteProgram|bindAttribLocation|transformFeedbackVaryings|validateProgram)$/.test(name)) return 'compile';
+    if (/^(bufferData|bufferSubData|copyBufferSubData)$/.test(name)) return 'bufferData';
+    if (/^(bindBuffer|vertexAttrib|enableVertexAttribArray|disableVertexAttribArray|createBuffer|deleteBuffer|bindVertexArray|createVertexArray|deleteVertexArray)/.test(name)) return 'buffer';
+    if (/^(texImage|texSubImage|compressedTex|copyTex|texStorage)/.test(name)) return 'texUpload';
+    if (/^(bindTexture|activeTexture|texParameter|generateMipmap|pixelStorei|bindSampler|samplerParameter|createTexture|deleteTexture|createSampler)/.test(name)) return 'texState';
+    if (/^(bindFramebuffer|framebuffer|bindRenderbuffer|renderbuffer|blitFramebuffer|drawBuffers|readBuffer|invalidate|createFramebuffer|deleteFramebuffer|createRenderbuffer|deleteRenderbuffer)/.test(name)) return 'fbo';
+    if (/^(readPixels|getBufferSubData)$/.test(name)) return 'read';
+    if (/^(flush|finish|fenceSync|clientWaitSync|waitSync|deleteSync|getSyncParameter)$/.test(name)) return 'sync';
+    if (/^(get|is|check)/.test(name)) return 'query';
+    if (/^(enable|disable|blend|depth|cull|frontFace|viewport|scissor|stencil|colorMask|polygonOffset|lineWidth|clearColor|clearDepth|clearStencil|sampleCoverage|hint)/.test(name)) return 'state';
+    return 'other';
+  }
+  function installGlStats() {
+    const fresh = () => ({
+      n: Object.fromEntries(GL_CATEGORIES.map((c) => [c, 0])),
+      ms: Object.fromEntries(GL_CATEGORIES.map((c) => [c, 0])),
+      bytesBuffer: 0, bytesTexture: 0, programSwitches: 0, colorClears: 0, flushes: 0,
+      presents: 0, presentMs: 0, presentMax: 0, maxMs: 0, maxName: '', since: performance.now(),
+    });
+    let w = fresh();
+    let lastProgram = null;
+    const sizeOf = (args) => {
+      for (let i = args.length - 1; i >= 0; i--) {
+        const a = args[i];
+        if (a && typeof a === 'object' && typeof a.byteLength === 'number') return a.byteLength;
+        if (a && typeof a === 'object' && typeof a.width === 'number' && typeof a.height === 'number') return a.width * a.height * 4;
+      }
+      return typeof args[1] === 'number' ? args[1] : 0;
+    };
+    let wrappedCount = 0;
+    for (const Context of [globalThis.WebGLRenderingContext, globalThis.WebGL2RenderingContext]) {
+      if (!Context) continue;
+      for (const name of Object.getOwnPropertyNames(Context.prototype)) {
+        const descriptor = Object.getOwnPropertyDescriptor(Context.prototype, name);
+        if (!descriptor || typeof descriptor.value !== 'function' || descriptor.value.__glstats) continue;
+        const original = descriptor.value;
+        const category = glCategory(name);
+        const wrapper = function () {
+          const t0 = performance.now();
+          const result = original.apply(this, arguments);
+          const dt = performance.now() - t0;
+          w.n[category]++;
+          w.ms[category] += dt;
+          if (dt > w.maxMs) { w.maxMs = dt; w.maxName = name; }
+          if (category === 'bufferData') w.bytesBuffer += sizeOf(arguments);
+          else if (category === 'texUpload') w.bytesTexture += sizeOf(arguments);
+          else if (name === 'useProgram') { if (arguments[0] !== lastProgram) { lastProgram = arguments[0]; w.programSwitches++; } }
+          else if (name === 'clear' && (arguments[0] & 16384)) w.colorClears++;
+          else if (name === 'flush') w.flushes++;
+          return result;
+        };
+        wrapper.__glstats = true;
+        Object.defineProperty(Context.prototype, name, { ...descriptor, value: wrapper });
+        wrappedCount++;
+      }
+    }
+    // The frame copy: the engine draws the WebGL canvas onto the visible 2D canvas once per frame.
+    const drawImage = CanvasRenderingContext2D.prototype.drawImage;
+    CanvasRenderingContext2D.prototype.drawImage = function (image) {
+      if (!(image instanceof HTMLCanvasElement || (globalThis.OffscreenCanvas && image instanceof OffscreenCanvas))) return drawImage.apply(this, arguments);
+      const t0 = performance.now();
+      const result = drawImage.apply(this, arguments);
+      const dt = performance.now() - t0;
+      w.presents++;
+      w.presentMs += dt;
+      if (dt > w.presentMax) w.presentMax = dt;
+      return result;
+    };
+    // Clock resolution matters for the timings below, so say what it is.
+    const ticks = [];
+    for (let i = 0, last = performance.now(); ticks.length < 5 && i < 2e6; i++) {
+      const now = performance.now();
+      if (now !== last) { ticks.push(now - last); last = now; }
+    }
+    const resolution = ticks.length ? Math.min(...ticks) * 1000 : 0;
+    log(`GL statistics are on: ${wrappedCount} WebGL functions and the frame copy are counted. Clock steps of about ${resolution.toFixed(0)} µs, so the millisecond figures are rough.`, 'gl');
+
+    const fmt = (n, digits = 0) => n.toFixed(digits);
+    setInterval(() => {
+      const seconds = (performance.now() - w.since) / 1000;
+      const total = GL_CATEGORIES.reduce((sum, c) => sum + w.n[c], 0);
+      const frames = w.presents || w.flushes || w.colorClears; // frame copies first, else one flush per frame, else colour clears
+      if (!total && !frames) { w = fresh(); return; }
+      const rate = frames / seconds;
+      glStatsLastPresentRate = rate;
+      const per = (c) => (frames ? w.n[c] / frames : w.n[c]);
+      const glMs = GL_CATEGORIES.reduce((sum, c) => sum + w.ms[c], 0);
+      const slow = GL_CATEGORIES.filter((c) => frames && w.ms[c] / frames >= 0.3).map((c) => `${c} ${fmt(w.ms[c] / frames, 1)}`).join(', ');
+      log(`GL ${fmt(seconds, 1)} s: ${fmt(rate, 1)} frames/s (counted by ${w.presents ? 'frame copies' : w.flushes ? 'flushes' : 'colour clears'}; frame copies ${w.presents}, flushes ${w.flushes}, colour clears ${w.colorClears}); per frame: `
+        + `draws ${fmt(per('draw'), 1)}, program switches ${fmt(frames ? w.programSwitches / frames : 0, 1)}, uniforms ${fmt(per('uniform'))}, `
+        + `state ${fmt(per('state'))}, buffer binds ${fmt(per('buffer'))}, buffer uploads ${fmt(per('bufferData'), 1)} (${fmt(frames ? w.bytesBuffer / frames / 1024 : 0, 1)} KB), `
+        + `texture uploads ${fmt(per('texUpload'), 2)} (${fmt(frames ? w.bytesTexture / frames / 1024 : 0, 1)} KB), texture state ${fmt(per('texState'))}, `
+        + `framebuffer ${fmt(per('fbo'), 1)}, clears ${fmt(per('clear'), 1)}, readbacks ${fmt(per('read'), 2)}, queries ${fmt(per('query'), 1)}, syncs ${fmt(per('sync'), 1)}, `
+        + `shader work ${w.n.compile} calls in this window`, 'gl');
+      log(`GL time per frame (rough): all WebGL calls ${fmt(frames ? glMs / frames : glMs, 1)} ms${slow ? ` (${slow} ms)` : ''}, frame copy ${fmt(frames ? w.presentMs / frames : 0, 1)} ms `
+        + `(slowest ${fmt(w.presentMax, 1)} ms); slowest single call ${fmt(w.maxMs, 1)} ms (${w.maxName || 'none'}); one whole frame takes ${fmt(rate ? 1000 / rate : 0, 1)} ms`, 'gl');
+      w = fresh();
+    }, 5000);
+  }
+  // Called for every "[MIPS]" line the engine prints (every 10 s): turns speed and frame rate into
+  // emulated instructions per frame.
+  function glStatsMipsLine(text) {
+    const raw = /raw=(\d+)/.exec(text);
+    const avg = /avg=(\d+)/.exec(text);
+    if (!raw || !avg) return;
+    glStatsMips.raw = Number(raw[1]);
+    glStatsMips.avg = Number(avg[1]);
+    if (glStatsLastPresentRate > 0) {
+      log(`GL cost: engine speed ${glStatsMips.raw} MIPS now (average ${glStatsMips.avg}) at ${glStatsLastPresentRate.toFixed(1)} frames/s = about `
+        + `${(glStatsMips.raw / glStatsLastPresentRate).toFixed(1)} million emulated instructions per frame (60 frames/s would leave about ${(glStatsMips.raw / 60).toFixed(1)} million)`, 'gl');
+    }
+  }
+
+  const repeats = new Map();
+  let skippedRepeats = 0;
+
+  function log(message, category = 'app') {
+    const now = new Date();
+    const two = (n) => String(n).padStart(2, '0');
+    const stamp = `${two(now.getHours())}:${two(now.getMinutes())}:${two(now.getSeconds())}.`
+      + String(now.getMilliseconds()).padStart(3, '0');
+    let text = describe(message);
+    if (text.length > 4000) text = `${text.slice(0, 4000)} …(line shortened)`;
+    if (category === 'console.log' && text.startsWith('[WASM JIT batching]')) noteJitLine(text);
+    if (GLSTATS && category === 'engine' && text.includes('[MIPS]')) glStatsMipsLine(text);
+    // A crashing program can print the same dump thousands of times and push the start of the
+    // run out of the log. Identical engine lines (and register dumps) stop being logged after a
+    // few copies.
+    if (category === 'engine' || category === 'engine-err' || category === 'console.error') {
+      const key = /^[0-9A-F]{8} EAX=/.test(text) ? 'register dump' : text;
+      const count = (repeats.get(key) || 0) + 1;
+      repeats.set(key, count);
+      if (repeats.size > 5000) repeats.clear();
+      if (count > (key === 'register dump' ? 3 : 5)) {
+        skippedRepeats++;
+        if (skippedRepeats === 1 || skippedRepeats % 5000 === 0) {
+          entries.push(`${stamp} [app] Repeated engine lines are being left out (${skippedRepeats} so far). The first copies are above.`);
+        }
+        return;
+      }
+    }
+    const line = `${stamp} [${category}] ${text}`;
+    entries.push(line);
+    // Trimmed in batches: removing one old line at a time is slow. The first LOG_HEAD lines stay.
+    if (entries.length > LOG_MAX + 2000) {
+      const drop = entries.length - LOG_MAX;
+      entries.splice(LOG_HEAD, drop, `──────── ${drop} older lines left out here ────────`);
+    }
+    unshown = true;
+    // Updates are batched: the engine can print thousands of lines quickly.
+    flushTimer ||= setTimeout(flushLog, 200);
+    storeTimer ||= setTimeout(storeLog, 2000);
+  }
+
+  function flushLog() {
+    clearTimeout(flushTimer);
+    flushTimer = null;
+    const view = $('log-view');
+    if (!view || !unshown) return;
+    const atBottom = view.scrollHeight - view.scrollTop - view.clientHeight < 30;
+    unshown = false;
+    view.value = entries.slice(-LOG_SHOWN).join('\n');
+    if (atBottom) view.scrollTop = view.scrollHeight;
+  }
+
+  // ---- Memory reporter ----
+  // Safari gives a page no way to read its total memory use, so this adds up what can be
+  // measured: the emulator's own memory, the files kept in memory, and the JIT's generated code
+  // (taken from the engine's own "[WASM JIT batching]" lines). The real total is higher: the browser's
+  // own overhead and the machine code the browser makes from the JIT modules are not counted.
+  // Chrome can also measure the page directly, and those numbers are added when it does.
+  // A line is written when the total changes by 8 MB or more, and at least every 10 seconds.
+  // The log is saved every 2 seconds, so the last lines survive a tab that Safari kills.
+  const MB = (n) => `${(n / 1048576).toFixed(n < 10485760 ? 1 : 0)} MB`;
+  let jitMem = null;
+  let memPeak = 0;
+  let memLastTotal = -1e9;
+  let memLastAt = 0;
+  let memDisk = null;
+  let memDiskAt = 0;
+  let memChrome = null;
+  let memChromeAt = 0;
+  let memTimer = null;
+
+  function noteJitLine(text) {
+    const num = (key) => { const m = new RegExp(`${key}=(\\d+)`).exec(text); return m ? Number(m[1]) : 0; };
+    jitMem = {
+      blocks: num('compiledBlocks'), modules: num('browserModules'), live: num('live'),
+      raw: num('rawBytes'), merged: num('mergedBytes'),
+    };
+  }
+
+  // Sums the bytes of the files held in the emulator's in-memory file system, split into the
+  // game drive and everything else. Also finds the largest few files.
+  function fsUsage() {
+    const FS = window.FS;
+    if (!FS || !FS.root) return null;
+    let gameRoot = null;
+    try { gameRoot = FS.lookupPath(GAME_DRIVE).node; } catch { /* the game drive is not mounted yet */ }
+    const out = { game: 0, other: 0, files: 0, biggest: [] };
+    const seen = new Set();
+    const walk = (start, key, skip) => {
+      const stack = [start];
+      while (stack.length) {
+        const node = stack.pop();
+        if (!node || node === skip || seen.has(node)) continue;
+        seen.add(node);
+        if (node.mounted && node.mounted.root && node.mounted.root !== node) stack.push(node.mounted.root);
+        if (FS.isDir(node.mode)) {
+          const kids = node.contents;
+          if (kids) for (const name in kids) stack.push(kids[name]);
+        } else if (FS.isFile(node.mode)) {
+          const data = node.contents;
+          const size = data && typeof data.length === 'number' ? data.length : 0;
+          if (!size) continue;
+          out[key] += size;
+          out.files++;
+          if (out.biggest.length < 4 || size > out.biggest[out.biggest.length - 1].size) {
+            out.biggest.push({ size, node });
+            out.biggest.sort((a, b) => b.size - a.size);
+            if (out.biggest.length > 4) out.biggest.pop();
+          }
+        }
+      }
+    };
+    try {
+      if (gameRoot) walk(gameRoot, 'game', null);
+      walk(FS.root, 'other', gameRoot);
+    } catch { /* a file system that cannot be walked is left out */ }
+    out.biggest = out.biggest.map((b) => {
+      let name = '?';
+      try { name = FS.getPath(b.node); } catch { /* keep ? */ }
+      return { size: b.size, name: name.split('/').slice(-2).join('/') };
+    });
+    return out;
+  }
+
+  function memorySample(force) {
+    const now = Date.now();
+    const engine = typeof Module !== 'undefined' ? Module : null;
+    let heap = 0;
+    try {
+      // The engine exports HEAPU32 for sure; the other names depend on the build.
+      const view = engine && (engine.HEAPU32 || engine.HEAPU8 || engine.HEAP32);
+      heap = (view && view.buffer.byteLength) || (engine && engine.wasmMemory && engine.wasmMemory.buffer.byteLength)
+        || (window.__dockEngineMemory && window.__dockEngineMemory.buffer.byteLength) || 0;
+    } catch { /* no heap yet */ }
+    // The engine writes how much emulated RAM is really in use into the page title every 5 seconds
+    // (for example "BoxedWine 26R2 214MB"). The 512 MB heap above is only the space it reserved.
+    let guestRam = 0;
+    const sized = /(\d+)\s*(KB|MB|GB)\s*$/.exec(document.title || '');
+    if (sized) guestRam = Number(sized[1]) * ({ KB: 1024, MB: 1048576, GB: 1073741824 })[sized[2]];
+    const files = fsUsage();
+    const jitBytes = jitMem ? jitMem.merged : 0;
+    const jsHeap = performance.memory ? performance.memory.usedJSHeapSize : 0; // Chrome only
+    const lazy = Dock.installer && Dock.installer.lazy ? Dock.installer.lazy : null;
+    if (lazy) lazy.update();
+    const lazyBytes = lazy ? lazy.stats.residentBytes : 0;
+    const total = (guestRam || heap) + (files ? files.game + files.other : 0) + lazyBytes + jitBytes; // the JS heap already contains typed arrays such as the files, so it is shown but not added
+    memPeak = Math.max(memPeak, total);
+    if (now - memDiskAt > 10000 && navigator.storage && navigator.storage.estimate) {
+      memDiskAt = now;
+      navigator.storage.estimate().then((e) => { memDisk = e.usage || 0; }).catch(() => {});
+    }
+    if (now - memChromeAt > 60000 && window.crossOriginIsolated && performance.measureUserAgentSpecificMemory) {
+      memChromeAt = now;
+      performance.measureUserAgentSpecificMemory().then((r) => { memChrome = r; }).catch(() => {});
+    }
+    if (!force && Math.abs(total - memLastTotal) < 8 * 1048576 && now - memLastAt < 10000) return;
+    memLastTotal = total;
+    memLastAt = now;
+    const parts = [`added up ${MB(total)} (highest ${MB(memPeak)})`];
+    parts.push(guestRam
+      ? `emulated RAM in use ${MB(guestRam)} (reserved ${MB(heap)})`
+      : `emulator memory reserved ${engine ? MB(heap) : 'not started'}`);
+    if (files) {
+      parts.push(`game files ${MB(files.game)}`);
+      parts.push(`other files ${MB(files.other)}`);
+      const big = files.biggest.filter((b) => b.size >= 5 * 1048576).map((b) => `${b.name} ${MB(b.size)}`);
+      if (big.length) parts.push(`largest: ${big.join(', ')}`);
+    }
+    if (lazy) {
+      const st = lazy.stats;
+      parts.push(`lazy files: ${st.files} files, ${MB(st.totalBytes)} kept in storage, ${MB(lazyBytes)} cached`
+        + ` (${st.reads} reads, ${st.blocks} blocks fetched on demand in ${st.readMs.toFixed(0)} ms, slowest ${st.slowest.toFixed(0)} ms, ${st.ahead} read ahead, ${st.predicted} next files guessed, ${st.headHits} starts ready in time`
+        + `${st.failures ? `, ${st.failures} FAILED` : ''})`);
+    }
+    if (jitMem) parts.push(`JIT code ${MB(jitBytes)} in ${jitMem.live} groups (${jitMem.blocks} blocks)`);
+    if (jsHeap) parts.push(`JS heap ${MB(jsHeap)} (Chrome; includes the files above)`);
+    if (memChrome) {
+      const kinds = {};
+      for (const entry of memChrome.breakdown || []) {
+        const type = (entry.types && entry.types[0]) || 'other';
+        kinds[type] = (kinds[type] || 0) + entry.bytes;
+      }
+      const list = Object.entries(kinds).filter(([, v]) => v >= 5 * 1048576).map(([k, v]) => `${k} ${MB(v)}`);
+      parts.push(`browser-measured ${MB(memChrome.bytes)}${list.length ? ` (${list.join(', ')})` : ''}`);
+    }
+    if (memDisk !== null) parts.push(`stored on disk ${MB(memDisk)}`);
+    log(parts.join(' | '), 'memory');
+  }
+
+  function startMemoryReporter() {
+    log('Memory report: Safari cannot tell a page its total memory, so these numbers are added up from what is measurable. '
+      + 'The real total is higher (browser overhead and the machine code made from the JIT are not counted).', 'memory');
+    memorySample(true);
+    memTimer = setInterval(() => { try { memorySample(false); } catch (error) { /* a failed sample is skipped */ } }, 2000);
+  }
+
+  // The tail survives "Stop and reload" and most crashes (same tab only).
+  function storeLog() {
+    clearTimeout(storeTimer);
+    storeTimer = null;
+    try { sessionStorage.setItem(LOG_KEY, entries.slice(-1500).join('\n')); } catch { /* full or blocked */ }
+  }
+
+  const engineHooks = {};
+
+  function checkEngineHooks() {
+    const kept = Module.print === engineHooks.print && Module.printErr === engineHooks.printErr;
+    log(kept ? 'Engine output hooks are still in place after loading the engine.'
+      : 'Engine output hooks were replaced; some engine output may be missing.', kept ? 'app' : 'error');
+  }
+
+  function startLogging() {
+    try {
+      const previous = sessionStorage.getItem(LOG_KEY);
+      if (previous) entries.push(...previous.split('\n'), '──────── page loaded again ────────');
+    } catch { /* storage blocked */ }
+
+    for (const level of ['log', 'info', 'warn', 'error', 'debug', 'trace']) {
+      const original = console[level].bind(console);
+      console[level] = (...args) => {
+        original(...args);
+        log(args.map(describe).join(' '), `console.${level}`);
+      };
+    }
+
+    window.addEventListener('error', (e) => {
+      if (e.target !== window && e.target?.tagName) {
+        log(`Failed to load ${e.target.tagName} ${e.target.src || e.target.href || ''}`, 'error');
+      } else {
+        log(`${e.message} at ${e.filename}:${e.lineno}:${e.colno} ${e.error?.stack || ''}`, 'error');
+      }
+    }, true);
+    window.addEventListener('unhandledrejection', (e) => log(`Unhandled rejection: ${describe(e.reason)}`, 'error'));
+    document.addEventListener('securitypolicyviolation', (e) => log(`Blocked: ${e.violatedDirective} ${e.blockedURI}`, 'security'));
+
+    if (GLSTATS) installGlStats();
+    // The engine's own output. boxedwine.js reads these when it loads.
+    // boxedwine-shell.js has already run (both scripts are deferred, in that order),
+    // and boxedwine.js, added later, reuses the same Module object.
+    if (typeof Module === 'undefined') {
+      log(`${SHELL_JS} has not set up Module, so engine output cannot be captured.`, 'error');
+    } else {
+      Module.print = (...args) => log(args.join(' '), 'engine');
+      Module.printErr = (...args) => log(args.join(' '), 'engine-err');
+      const shellStatus = Module.setStatus;
+      let last = '';
+      Module.setStatus = function (text) {
+        if (text && text !== last) log(text, 'engine-status');
+        last = text;
+        return shellStatus?.call(this, text);
+      };
+      Object.assign(engineHooks, { print: Module.print, printErr: Module.printErr });
+      Module.onAbort = (reason) => log(`Engine aborted: ${describe(reason)}`, 'engine-err');
+      Module.onExit = (code) => log(`Engine exited with code ${code}`, 'engine');
+    }
+
+    const originalFetch = window.fetch.bind(window);
+    window.fetch = async (input, options) => {
+      const asked = String(input?.url || input);
+      if (typeof input === 'string' && /(^|\/)wasm-jit-modules\.zip(\?|$)/.test(asked) && lazyJit.block) {
+        log(`GET ${asked} → answered "not found" on purpose (${lazyJit.mode === 'off' ? 'the JIT cache is switched off' : 'the page reads cache blocks from storage on demand instead'})`, 'network');
+        return new Response(null, { status: 404, statusText: 'Not Found' });
+      }
+      if (typeof input === 'string' && /(^|\/)wasm-jit-modules\.zip(\?|$)/.test(asked)) {
+        const own = asked.replace('wasm-jit-modules.zip', lazyJit.grouped || JIT_CACHE_FILE);
+        log(`GET ${own} (this engine's own JIT cache)`, 'network');
+        try {
+          const response = await originalFetch(own, options);
+          log(`GET ${own} → HTTP ${response.status}, length ${response.headers.get('content-length') || 'unknown'}`, 'network');
+          if (response.ok) return response;
+        } catch (error) {
+          log(`GET ${own} failed: ${error.message}`, 'network');
+        }
+      }
+      const label = `${options?.method || input?.method || 'GET'} ${input?.url || input}`;
+      log(label, 'network');
+      try {
+        const response = await originalFetch(input, options);
+        log(`${label} → HTTP ${response.status}, length ${response.headers.get('content-length') || 'unknown'}`, 'network');
+        return response;
+      } catch (error) {
+        log(`${label} failed: ${error.message}`, 'network');
+        throw error;
+      }
+    };
+    try {
+      new PerformanceObserver((list) => {
+        for (const item of list.getEntries()) {
+          if (item.name.startsWith('blob:')) continue; // the JIT cache reads thousands of these
+          log(`${item.initiatorType} ${item.name} (${Math.round(item.duration)} ms, ${item.transferSize ?? '?'} bytes transferred)`, 'resource');
+        }
+      }).observe({ type: 'resource', buffered: true });
+    } catch { /* not supported */ }
+
+    // What the person does. Pointer movement is left out: it would bury everything else.
+    const nameOf = (el) => el?.id ? `#${el.id}` : (el?.tagName || String(el)).toLowerCase();
+    for (const type of ['pointerdown', 'pointerup', 'pointercancel']) {
+      window.addEventListener(type, (e) => log(`${type} ${e.pointerType} #${e.pointerId} on ${nameOf(e.target)} at ${Math.round(e.clientX)},${Math.round(e.clientY)}`, 'input'), true);
+    }
+    for (const type of ['keydown', 'keyup']) {
+      window.addEventListener(type, (e) => {
+        if (e.isTrusted && !e.repeat) log(`keyboard ${type} ${e.code}`, 'input');
+      }, true);
+    }
+    document.addEventListener('click', (e) => {
+      const el = e.target.closest?.('button, input, select, summary, a');
+      if (el) log(`click ${nameOf(el)} ${el.textContent.trim().replace(/\s+/g, ' ').slice(0, 40)}`, 'ui');
+    }, true);
+    document.addEventListener('change', (e) => {
+      const el = e.target;
+      const value = el.type === 'checkbox' ? el.checked
+        : el.type === 'file' ? Array.from(el.files, (f) => `${f.name} (${f.size} bytes)`).slice(0, 5).join(', ')
+          : el.value;
+      log(`change ${nameOf(el)} = ${value}`, 'ui');
+    }, true);
+
+    // Page and device events.
+    for (const type of ['online', 'offline', 'pagehide', 'pageshow', 'orientationchange', 'focus', 'blur']) {
+      window.addEventListener(type, () => log(type, 'page'));
+    }
+    window.addEventListener('pagehide', storeLog);
+    window.addEventListener('resize', () => log(`resize ${innerWidth}x${innerHeight}`, 'page'));
+    document.addEventListener('visibilitychange', () => log(`visibility ${document.visibilityState}`, 'page'));
+    document.addEventListener('fullscreenchange', () => log(`fullscreen ${Boolean(document.fullscreenElement)}`, 'page'));
+    for (const type of ['webglcontextlost', 'webglcontextrestored', 'webglcontextcreationerror']) {
+      document.addEventListener(type, (e) => log(`${type} ${e.statusMessage || ''}`, 'graphics'), true);
+    }
+    navigator.serviceWorker?.addEventListener('controllerchange', () => log('Service worker changed', 'page'));
+
+    log('Build 20261208i (Boxedwine 26R2, Wine 11 image)', 'env');
+    log(`Browser: ${navigator.userAgent}`, 'env');
+    log(`URL${location.href}; screen ${innerWidth}x${innerHeight} @${devicePixelRatio}x; touch points ${navigator.maxTouchPoints}`, 'env');
+    log(`crossOriginIsolated=${window.crossOriginIsolated}; SharedArrayBuffer=${typeof SharedArrayBuffer !== 'undefined'}; `
+      + `service worker active=${Boolean(navigator.serviceWorker?.controller)}; cores=${navigator.hardwareConcurrency}`, 'env');
+    navigator.storage?.estimate?.()
+      .then((e) => log(`Storage used ${e.usage} of about ${e.quota} bytes`, 'env'))
+      .catch((error) => log(`Storage estimate failed: ${error.message}`, 'env'));
+  }
+
+  function setupLogButtons() {
+    $('log-copy').addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText(entries.join('\n'));
+        setStatus(`Copied ${entries.length} log lines.`);
+      } catch {
+        setStatus('The browser blocked copying. Use Download instead.', true);
+      }
+    });
+    $('log-download').addEventListener('click', () => {
+      const link = document.createElement('a');
+      link.href = URL.createObjectURL(new Blob([entries.join('\n')], { type: 'text/plain' }));
+      link.download = 'danmaku-dock-log.txt';
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href), 30000);
+    });
+    $('log-clear').addEventListener('click', () => {
+      entries.length = 0;
+      unshown = false;
+      $('log-view').value = '';
+      storeLog();
+    });
+    flushLog();
+  }
+
+  // ---------- UI helpers ----------
+
+  function setStatus(message, isError = false) {
+    $('dock-status').textContent = message;
+    $('dock-status').classList.toggle('error', isError);
+    log(message, isError ? 'status-error' : 'status');
+  }
+
+  function lockSetup() {
+    // These two can still be changed before pressing Run.
+    const stayEnabled = ['stop', 'custom', 'show-touch', 'jit-save'];
+    for (const el of $('setup').elements) el.disabled = !stayEnabled.includes(el.id);
+    $('stop').disabled = false;
+  }
+
+  // Only safe while nothing has been handed to the engine.
+  function unlockSetup() {
+    started = false;
+    for (const el of $('setup').elements) el.disabled = false;
+    $('stop').disabled = true;
+    $('base-reload').disabled = baseLoading;
+    showSaved(); // sets the Clear Saved Game button
+  }
+
+  // ---------- Settings (storage can be unavailable, so never depend on it) ----------
+
+  function saveSettings() {
+    const data = {};
+    for (const id of SAVED_FIELDS) {
+      const el = $(id);
+      data[id] = el.type === 'checkbox' ? el.checked : el.value;
+    }
+    try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(data)); } catch { /* ignore */ }
+  }
+
+  function loadSettings() {
+    try {
+      const data = JSON.parse(localStorage.getItem(SETTINGS_KEY)) || {};
+      for (const id of SAVED_FIELDS) {
+        if (!(id in data)) continue;
+        const el = $(id);
+        if (el.type === 'checkbox') el.checked = data[id];
+        else el.value = data[id];
+      }
+    } catch { /* ignore */ }
+  }
+
+  // ---------- File selection ----------
+
+  function showSaved() {
+    let text = 'Saved game: could not check.';
+    if (savedGame) {
+      text = `Saved game: ${savedGame.name}`
+        + (savedGame.legacy ? ' (older format; Launch converts it)' : '');
+    } else if (savedGame === null) {
+      text = leftovers ? 'No saved game. Data from an earlier version is still stored.' : 'No saved game.';
+    }
+    $('saved-name').textContent = text;
+    $('clear-save').disabled = started || (savedGame === null && !leftovers);
+  }
+
+  function choose(next) {
+    selection = next;
+    if (!next) {
+      $('picked').textContent = '';
+      return;
+    }
+    const detail = next.type === 'zip'
+      ? `${(next.file.size / 1048576).toFixed(1)} MB` : `${next.files.length} files`;
+    $('picked').textContent = `Selected: ${next.name} (${detail}). `
+      + (savedGame
+        ? 'Press Launch to install it. The saved game is replaced only after the new one passes verification.'
+        : 'Press Launch to install it.');
+    log(`Selected ${next.name} (${detail})`, 'files');
+  }
+
+  function onZip(file) {
+    if (!file) return;
+    if (!/\.zip$/i.test(file.name)) {
+      setStatus(`${file.name} is not a .zip file.`, true);
+      return;
+    }
+    $('folder').value = '';
+    choose({ type: 'zip', file, name: file.name });
+  }
+
+  function onFolder(fileList) {
+    let folder = 'folder';
+    const files = Array.from(fileList, (file) => {
+      const parts = (file.webkitRelativePath || file.name).split('/');
+      if (parts.length > 1) folder = parts.shift(); // drop the picked folder's own name
+      return { file, path: parts.join('/') };
+    });
+    if (!files.length) return;
+    $('zip').value = '';
+    choose({ type: 'folder', files, name: `${folder} (folder)` });
+  }
+
+  // ---------- Base Wine image: download once, then reuse from IndexedDB ----------
+
+  function openCache() {
+    return new Promise((resolve, reject) => {
+      const request = indexedDB.open(CACHE_DB, 1);
+      request.onupgradeneeded = () => request.result.createObjectStore(CACHE_STORE);
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+      request.onblocked = () => reject(new Error('Cache is blocked by another tab.'));
+    });
+  }
+
+  // Resolves only when the whole transaction has committed.
+  async function cacheRequest(mode, operation) {
+    const db = await openCache();
+    log(`IndexedDB ${CACHE_DB}: ${mode} request`, 'storage');
+    try {
+      return await new Promise((resolve, reject) => {
+        const transaction = db.transaction(CACHE_STORE, mode);
+        const request = operation(transaction.objectStore(CACHE_STORE));
+        transaction.oncomplete = () => {
+          log(`IndexedDB ${CACHE_DB}: ${mode} complete`, 'storage');
+          resolve(request.result);
+        };
+        transaction.onabort = () => reject(transaction.error || new Error('Cache write failed.'));
+      });
+    } finally {
+      db.close();
+    }
+  }
+
+  // A complete zip starts with a file header and ends with its directory record.
+  function looksLikeZip(bytes) {
+    if (bytes.length < 22 || bytes[0] !== 0x50 || bytes[1] !== 0x4b) return false;
+    const lowest = Math.max(0, bytes.length - 65557);
+    for (let i = bytes.length - 22; i >= lowest; i--) {
+      if (bytes[i] === 0x50 && bytes[i + 1] === 0x4b && bytes[i + 2] === 5 && bytes[i + 3] === 6) return true;
+    }
+    return false;
+  }
+
+  const megabytes = (n) => (n / 1e6).toFixed(1);
+
+  let lastBaseStep = '';
+  function showBase(fraction, message) {
+    // Log every change of message, but download progress only once per 10%.
+    const step = message.startsWith('Downloading ') ? `progress ${Math.floor(fraction * 10)}` : message;
+    if (step !== lastBaseStep) log(message, 'base-image');
+    lastBaseStep = step;
+    $('base-progress').value = fraction;
+    $('base-status').textContent = message;
+  }
+
+  async function downloadBase() {
+    showBase(0, 'Downloading from Hugging Face…');
+    // A plain GET with no custom headers or Range, so no CORS preflight is needed.
+    const abort = new AbortController();
+    let stall;
+    const watch = () => {
+      clearTimeout(stall);
+      stall = setTimeout(() => abort.abort(), 45000);
+    };
+    try {
+      watch();
+      const response = await fetch(ROOT_ZIP_URL, { signal: abort.signal, credentials: 'omit' });
+      if (!response.ok) throw new Error(`Hugging Face returned HTTP ${response.status}.`);
+
+      const total = Number(response.headers.get('content-length')) || 0;
+      const reader = response.body.getReader();
+      const chunks = [];
+      let received = 0;
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        watch();
+        chunks.push(value);
+        received += value.length;
+        showBase(Math.min(received / (total || ROOT_ZIP_APPROX_BYTES), 0.99),
+          `Downloading ${megabytes(received)} of ${total ? '' : 'about '}${megabytes(total || ROOT_ZIP_APPROX_BYTES)} MB`);
+      }
+
+      const bytes = new Uint8Array(received);
+      let at = 0;
+      for (const chunk of chunks) {
+        bytes.set(chunk, at);
+        at += chunk.length;
+      }
+      if (!looksLikeZip(bytes)) throw new Error('The download is incomplete or is not a zip file.');
+      return bytes;
+    } catch (error) {
+      if (abort.signal.aborted) throw new Error('The download stalled.');
+      throw error;
+    } finally {
+      clearTimeout(stall);
+    }
+  }
+
+  async function getBaseImage(forceDownload) {
+    if (!forceDownload) {
+      try {
+        const cached = await cacheRequest('readonly', (store) => store.get(ROOT_ZIP_URL));
+        if (cached) {
+          const bytes = new Uint8Array(cached);
+          if (looksLikeZip(bytes)) {
+            showBase(1, `Loaded from cache (${megabytes(bytes.length)} MB).`);
+            return bytes;
+          }
+        }
+      } catch (error) {
+        log(`Cache unavailable: ${error.message}`);
+      }
+    }
+
+    const bytes = await downloadBase();
+    showBase(0.99, 'Saving to this browser…');
+    try {
+      await cacheRequest('readwrite', (store) => store.put(bytes.buffer, ROOT_ZIP_URL));
+      navigator.storage?.persist?.().catch(() => {});
+      showBase(1, `Downloaded and cached (${megabytes(bytes.length)} MB).`);
+    } catch (error) {
+      log(`Could not cache the base image: ${error.message}`);
+      showBase(1, 'Downloaded, but this browser could not cache it. It will download again next visit.');
+    }
+    return bytes;
+  }
+
+  function startBaseImage(forceDownload = false) {
+    $('base-reload').disabled = true;
+    baseLoading = true;
+    baseImage = getBaseImage(forceDownload);
+    baseImage
+      .catch((error) => {
+        showBase(0, `Base image failed: ${error.message} Check your connection and the dataset link, then retry.`);
+        baseImage = null;
+      })
+      .finally(() => {
+        baseLoading = false;
+        $('base-reload').disabled = started;
+      });
+  }
+
+  // ---------- Starting Boxedwine ----------
+
+  async function checkFiles() {
+    if (!SUPPORTS_NEW_EH && !SUPPORTS_OLD_EH) {
+      throw new Error('This browser is too old to run the engine. It needs WebAssembly exception handling: Safari 15.2 or newer, Chrome or Edge 95 or newer, or Firefox 100 or newer.');
+    }
+    if (!window.crossOriginIsolated) {
+      throw new Error('Cross-origin isolation is off. Use HTTPS or localhost, check that '
+        + 'coi-serviceworker.js is next to index.html, avoid private browsing, and reload.');
+    }
+    if (typeof initialSetup !== 'function') throw new Error(`${SHELL_JS} did not load.`);
+    if (!$('boxedwine-webgl-canvas-0')) throw new Error('The Direct3D canvas (boxedwine-webgl-canvas-0) is missing from the page.');
+
+    for (const path of [ENGINE_JS, ENGINE_WASM]) {
+      const response = await fetch(path, { method: 'HEAD' });
+      if (!response.ok) throw new Error(`Cannot load ${path} (HTTP ${response.status}). Names are case-sensitive.`);
+    }
+  }
+
+  function configureShell(rootBytes) {
+    // Config, ROOT, Module and setConfiguration come from boxedwine-shell.js.
+    const query = [
+      'auto=false', // wait, so the game files can be copied in first
+      `resolution=${$('resolution').value}`,
+      `sound=${$('sound').checked}`,
+    ];
+    // Pass the test switches on to the shell. Only these names are forwarded, with plain values.
+    for (const key of ['skipFrameFPS', 'audioFreq']) {
+      const value = PAGE_PARAMS.get(key);
+      if (value && /^\d{1,6}$/.test(value)) query.push(`${key}=${value}`);
+    }
+    const CHOICES = { cpu: ['p2', 'p3'], wasmModuleBroker: ['0'], 'safe-memory': ['true'], disableWasmJitForWrittenCode: ['true'] };
+    for (const [key, allowed] of Object.entries(CHOICES)) {
+      const value = PAGE_PARAMS.get(key);
+      if (allowed.includes(value)) query.push(`${key}=${value}`);
+    }
+    if (RECORDING) query.push('jit-record=true');
+    // The shell reads em-env only in this quoted form: %22NAME:value%22
+    if (PAGE_PARAMS.get('glthread') === '0') query.push('em-env=%22BOXEDWINE_WEBGL_THREAD_CANVAS:0%22');
+    Config.urlParams = query.join('&');
+    log(`Engine build: ${VARIANT} (new exception format ${SUPPORTS_NEW_EH ? 'supported' : 'not supported'}, older format ${SUPPORTS_OLD_EH ? 'supported' : 'not supported'}); shell parameters: ${query.join('&')}`, 'env');
+
+    // Hand the loader the cached base image instead of letting it fetch one.
+    const originalLoadFile = window.loadFile;
+    window.loadFile = (prefix, name, callback) => {
+      if (name !== ROOT_ZIP) return originalLoadFile(prefix, name, callback);
+      callback(rootBytes);
+      rootBytes = null;
+    };
+
+    const originalSetConfiguration = window.setConfiguration;
+    window.setConfiguration = () => {
+      originalSetConfiguration();
+      ROOT = WINE_ROOT; // 26R2's setConfiguration resets ROOT to "/root", so this must come after it
+      Config.rootZipFile = ROOT_ZIP;
+      Config.d_drive = GAME_DRIVE;
+      Config.persist_d_drive = false; // installer.js loads and saves this drive itself
+    };
+
+    Module.locateFile = (name) => (name === 'boxedwine.wasm' ? ENGINE_WASM : name);
+    Module.mainScriptUrlOrBlob = new URL(ENGINE_JS, location.href).href; // used by worker threads
+    Module.canvas.width = 640;
+    Module.canvas.height = 480;
+  }
+
+  function loadEngine() {
+    return new Promise((resolve, reject) => {
+      const script = document.createElement('script');
+      script.src = ENGINE_JS;
+      script.onload = resolve;
+      script.onerror = () => reject(new Error(`Could not load ${ENGINE_JS}.`));
+      document.body.append(script);
+    });
+  }
+
+  // The loader reveals its (hidden) Start button once the filesystem is ready.
+  function waitUntilReady() {
+    const since = Date.now();
+    return new Promise((resolve, reject) => {
+      const timer = setInterval(() => {
+        const text = $('status').textContent;
+        if ($('startbtn').style.display !== 'none') {
+          clearInterval(timer);
+          resolve();
+        } else if (text.startsWith('Exception')) {
+          clearInterval(timer);
+          reject(new Error('Boxedwine hit an error. Check the browser console.'));
+        } else if (Date.now() - since > READY_TIMEOUT_MS) {
+          clearInterval(timer);
+          reject(new Error('Boxedwine did not finish loading. Check the browser console.'));
+        } else if (text) {
+          $('dock-status').textContent = `Boxedwine: ${text}`;
+        }
+      }, 300);
+    });
+  }
+
+  // ---------- Installed game library ----------
+
+  const library = Dock.storage.createLibrary();
+  const { journal, PHASES } = Dock.installer;
+  const megabytes1 = (n) => ((n || 0) / 1048576).toFixed(1);
+
+  // One tab at a time may install, run or clear. Held until released or unloaded.
+  let releaseLock = null;
+  function acquireLock() {
+    if (releaseLock || !navigator.locks) return Promise.resolve(true);
+    return new Promise((resolve) => {
+      navigator.locks.request(LOCK_NAME, { ifAvailable: true }, (lock) => {
+        resolve(Boolean(lock));
+        return lock ? new Promise((done) => { releaseLock = done; }) : null;
+      }).catch((error) => {
+        log(`Tab lock failed: ${error.message}`, 'storage');
+        resolve(false);
+      });
+    });
+  }
+  function dropLock() {
+    releaseLock?.();
+    releaseLock = null;
+  }
+
+  function keepReport(report) {
+    lastReport = report;
+    try { localStorage.setItem(REPORT_KEY, JSON.stringify(report)); } catch { /* ignore */ }
+    $('install-report').disabled = false;
+    $('install-panel').hidden = false;
+  }
+
+  function downloadText(name, text) {
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(new Blob([text], { type: 'text/plain' }));
+    link.download = name;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 30000);
+  }
+
+  // What was happening when the page last died, if it died in the middle of a step.
+  function describeInterruption(entry) {
+    const what = entry.kind === 'load' ? 'Loading the game' : 'The last install';
+    let text = `${what} stopped unexpectedly during "${PHASES[entry.phase] || entry.phase}"`;
+    if (entry.file) {
+      text += ` at file ${entry.index} of ${entry.total}: ${entry.file} `
+        + `(${megabytes1(entry.fileBytes)} of ${megabytes1(entry.size)} MB of this file)`;
+    }
+    if (entry.bytesDone) text += `, ${megabytes1(entry.bytesDone)} MB into this step`;
+    text += '. The cause was not recorded: it could be a crash, a forced reload or a closed tab. ';
+    return text + (entry.kind === 'load'
+      ? 'The installed game is still saved.'
+      : 'Unfinished files are discarded; check the saved game name.');
+  }
+
+  async function findLeftovers() {
+    if (!indexedDB.databases) return false;
+    try {
+      return (await indexedDB.databases()).some((db) => OLD_DATABASES.test(db.name));
+    } catch {
+      return false;
+    }
+  }
+
+  async function loadSavedRecord() {
+    try {
+      const current = await library.current();
+      if (current) {
+        savedGame = { name: current.name };
+      } else {
+        const old = await Dock.storage.hasLegacySave();
+        savedGame = old ? { name: old, legacy: true } : null;
+      }
+      leftovers = !savedGame && await findLeftovers();
+    } catch (error) {
+      savedGame = undefined;
+      log(`Could not read the saved game: ${error.message}`, 'storage');
+    }
+    log(`Saved game: ${savedGame ? savedGame.name : savedGame === null ? 'none' : 'unknown'}`, 'storage');
+    showSaved();
+    if (selection) choose(selection);
+  }
+
+  // Runs once per page load: reports an interrupted step and removes unfinished installs.
+  async function recover() {
+    const got = await acquireLock();
+    if (got) {
+      const entry = journal.read();
+      // Without tab locks, only treat an old journal as dead: another tab may be busy.
+      const dead = entry?.state === 'running'
+        && (navigator.locks || Date.now() - Date.parse(entry.updatedAt) > 120000);
+      if (dead) {
+        const message = describeInterruption(entry);
+        setStatus(message, true);
+        log(JSON.stringify(entry), 'install');
+        keepReport({ interrupted: true, message, lastKnownState: entry });
+        journal.clear();
+      }
+      if (navigator.locks || dead) {
+        try {
+          const removed = await library.cleanup();
+          if (removed.length) log(`Removed ${removed.length} unfinished or replaced install(s).`, 'storage');
+        } catch (error) {
+          log(`Cleanup failed: ${error.message}`, 'storage');
+        }
+      }
+      dropLock();
+    }
+    await loadSavedRecord();
+  }
+
+  // ---------- Install progress ----------
+
+  function createProgressView() {
+    let lastDraw = 0;
+    let lastPhase = '';
+    let loggedFile = '';
+    return (state) => {
+      const fileKey = `${state.phase === 'writing' ? 'extracting' : state.phase} ${state.index}`;
+      if (state.file && fileKey !== loggedFile && ['extracting', 'verifying', 'loading'].includes(state.phase)) {
+        loggedFile = fileKey;
+        log(`${PHASES[state.phase]} ${state.index}/${state.total}: ${state.file} (`
+          + (state.phase === 'extracting' ? `packed ${state.packedSize}, method ${state.method ?? 'none'}, ` : '')
+          + `${state.size} bytes)`, 'install');
+      }
+      if (state.phase === lastPhase && performance.now() - lastDraw < 100) return;
+      lastPhase = state.phase;
+      lastDraw = performance.now();
+
+      $('install-panel').hidden = false;
+      $('install-phase').textContent = PHASES[state.phase] || state.phase;
+      for (const item of document.querySelectorAll('#install-steps li')) {
+        item.classList.toggle('active', item.dataset.phase === state.phase);
+      }
+      const byFiles = state.phase === 'validating';
+      const done = byFiles ? state.index / (state.total || 1) : state.bytesDone / (state.totalBytes || 1);
+      if (state.phase === 'reading' || state.phase === 'starting') $('install-progress').removeAttribute('value');
+      else $('install-progress').value = state.phase === 'finalizing' ? 1 : done;
+      let detail = state.file ? `File ${state.index} of ${state.total}: ${state.file}` : '';
+      if (state.totalBytes && !byFiles) {
+        detail += ` · ${megabytes1(state.bytesDone)} of ${megabytes1(state.totalBytes)} MB`;
+      }
+      $('install-detail').textContent = detail;
+      if (state.phase === 'finalizing') $('install-cancel').disabled = true;
+    };
+  }
+
+  // Installs the chosen files, or converts a game saved by the previous version.
+  // The emulator is not loaded while this runs.
+  async function runInstall() {
+    const source = selection;
+    let legacy = null;
+    let name = source?.name;
+    if (!source) {
+      legacy = await Dock.storage.openLegacySave();
+      if (!legacy) throw new Error('The saved game is missing. Choose a .zip.');
+      name = legacy.name;
+      setStatus('Converting the saved game to the new format. The old copy is kept until this succeeds.');
+    } else {
+      setStatus(`Installing ${name}…`);
+    }
+
+    installAbort = new AbortController();
+    $('install-cancel').disabled = false;
+    $('install-report').disabled = true;
+    $('stop').disabled = true;
+    try {
+      const result = await Dock.installer.install({
+        library,
+        name,
+        trusted: Boolean(legacy),
+        archive: () => {
+          if (legacy) return legacy.archive;
+          return source.type === 'zip'
+            ? Dock.archive.openZip(source.file, { signal: installAbort.signal })
+            : Dock.archive.openFolder(source.files);
+        },
+        signal: installAbort.signal,
+        onProgress: createProgressView(),
+        onMessage: (text) => log(text, 'install'),
+        confirm: (question) => window.confirm(question),
+      });
+      keepReport(result.report);
+      legacy?.close();
+      legacy = null;
+      // The new copy is committed, so the previous version's copy can go.
+      await Dock.storage.deleteDatabase(Dock.storage.LEGACY_DB)
+        .catch((error) => log(`The old-format copy was not removed: ${error.message}`, 'storage'));
+      await cacheRequest('readwrite', (store) => store.delete(OLD_RECORD_KEY)).catch(() => {});
+      return result.manifest;
+    } catch (error) {
+      if (error.report) keepReport(error.report);
+      $('install-phase').textContent = error.name === 'AbortError' ? 'Install cancelled' : 'Install failed';
+      if (error.name === 'AbortError') throw new Error('Install cancelled. Your previously saved game was not changed.');
+      const where = error.phase ? ` during "${PHASES[error.phase]}"` : '';
+      throw new Error(`Install failed${where}: ${error.message} Your previously saved game was not changed.`);
+    } finally {
+      legacy?.close();
+      installAbort = null;
+      $('install-cancel').disabled = true;
+    }
+  }
+
+  // Only available before Launch, while the engine does not have the drives open.
+  async function clearSavedGame() {
+    if (started) return;
+    const ok = window.confirm(`Delete the saved game${savedGame ? ` "${savedGame.name}"` : ''}, `
+      + 'including its scores, replays, Wine settings and any data left by earlier versions?');
+    if (!ok) return;
+    $('clear-save').disabled = true;
+    $('launch').disabled = true;
+    try {
+      await startup;
+      if (!(await acquireLock())) throw new Error('Another tab is using the game. Close it first.');
+      await library.destroy();
+      const names = new Set([GAME_DRIVE, WINE_ROOT]);
+      for (const db of (await indexedDB.databases?.()) || []) {
+        if (OLD_DATABASES.test(db.name)) names.add(db.name);
+      }
+      for (const name of names) {
+        log(`Deleting IndexedDB ${name}`, 'storage');
+        await Dock.storage.deleteDatabase(name);
+      }
+      await cacheRequest('readwrite', (store) => store.delete(OLD_RECORD_KEY)).catch(() => {});
+      journal.clear();
+      savedGame = null;
+      leftovers = false;
+      $('zip').value = '';
+      $('folder').value = '';
+      choose(null);
+      setStatus('Saved game cleared. The base Wine image and button layout were kept.');
+    } catch (error) {
+      setStatus(`Could not clear the saved game: ${error.message}`, true);
+      await loadSavedRecord();
+    } finally {
+      dropLock();
+      showSaved();
+      $('launch').disabled = false;
+    }
+  }
+
+  // ---------- Saves ----------
+
+  function startSaving() {
+    let failing = false;
+    saveTimer = setInterval(() => flushSaves(false).then(() => { failing = false; }).catch((error) => {
+      log(`Saving failed: ${error.message}`, 'storage');
+      if (!failing) setStatus(`Saving the game's files is failing: ${error.message}`, true);
+      failing = true;
+    }), SAVE_EVERY_MS);
+  }
+
+  const flushSaves = (force) => (saveSync ? saveSync.flush(force) : Promise.resolve(0));
+
+  // ---------- Programs ----------
+
+  const baseName = (path) => path.split('/').pop().toLowerCase();
+  const folderOf = (path) => path.slice(0, path.lastIndexOf('/'));
+
+  // Preselects the game, or custom.exe from the same folder when the toggle is on.
+  function selectProgram() {
+    if (!exeList.length) return;
+    // What detection found, otherwise a likely name in the least deeply nested folder.
+    const detected = manifest?.game?.program && `/${GAME_DIR}/${manifest.game.program}`;
+    const main = exeList.includes(detected) ? detected : exeList.filter((path) => MAIN_EXE.test(baseName(path)))
+      .sort((a, b) => a.split('/').length - b.split('/').length)[0];
+    const list = $('exe');
+    $('run-exe').disabled = false;
+
+    if ($('custom').checked) {
+      const customs = exeList.filter((path) => baseName(path) === 'custom.exe');
+      const custom = customs.find((path) => main && folderOf(path) === folderOf(main)) || customs[0];
+      if (!custom) {
+        $('run-exe').disabled = true;
+        setStatus('custom.exe was not found. Turn the toggle off, or pick a program from the list.', true);
+        return;
+      }
+      list.value = custom;
+      setStatus('custom.exe selected. Press Run.');
+    } else if (main) {
+      list.value = main;
+      setStatus('Ready. Check the program, then press Run.');
+    } else {
+      const other = exeList.find((path) => baseName(path) !== 'custom.exe');
+      if (other) list.value = other;
+      setStatus('Pick the game program from the list, then press Run.');
+    }
+  }
+
+  function showPrograms(exeFiles) {
+    exeList = exeFiles;
+    log(`Programs found: ${exeFiles.join(', ')}`, 'files');
+    $('exe').replaceChildren(...exeFiles.map((path) => new Option(path, path)));
+    $('exe-picker').hidden = false;
+    selectProgram();
+  }
+
+  // ---------- Virtual keyboard and mouse ----------
+  // The engine's SDL layer listens for ordinary DOM events, so synthetic ones are used.
+
+  const KEYS = {
+    ArrowUp: ['ArrowUp', 38], ArrowDown: ['ArrowDown', 40],
+    ArrowLeft: ['ArrowLeft', 37], ArrowRight: ['ArrowRight', 39],
+    KeyZ: ['z', 90], KeyX: ['x', 88], KeyC: ['c', 67],
+    ShiftLeft: ['Shift', 16, 1], Escape: ['Escape', 27],
+  };
+  const MIN_HOLD_MS = 60; // a very quick tap must still be seen by the game
+
+  const holders = new Map(); // code -> Set of whatever is holding that key
+  const downAt = new Map();  // codes the game currently sees as pressed
+  const releases = new Map();
+
+  function sendKey(type, code) {
+    const [key, keyCode, location = 0] = KEYS[code];
+    const event = new KeyboardEvent(type, {
+      key, code, location, bubbles: true, cancelable: true,
+      shiftKey: downAt.has('ShiftLeft'),
+    });
+    for (const name of ['keyCode', 'which']) Object.defineProperty(event, name, { get: () => keyCode });
+    if (!AUTOPILOT) log(`sent ${type} ${code}`, 'input');
+    $('canvas').dispatchEvent(event); // bubbles on to document and window
+  }
+
+  function keyUpNow(code) {
+    clearTimeout(releases.get(code));
+    releases.delete(code);
+    if (!downAt.delete(code)) return;
+    sendKey('keyup', code);
+  }
+
+  function press(code, source) {
+    if (!holders.has(code)) holders.set(code, new Set());
+    holders.get(code).add(source);
+    clearTimeout(releases.get(code));
+    releases.delete(code);
+    if (!downAt.has(code)) {
+      downAt.set(code, performance.now());
+      sendKey('keydown', code);
+    }
+  }
+
+  function pressIfHeld(code) {
+    if (!holders.get(code)?.size || downAt.has(code)) return;
+    downAt.set(code, performance.now());
+    sendKey('keydown', code);
+  }
+
+  function release(code, source) {
+    const set = holders.get(code);
+    if (!set?.delete(source) || set.size || !downAt.has(code)) return;
+    const wait = MIN_HOLD_MS - (performance.now() - downAt.get(code));
+    if (wait > 0) releases.set(code, setTimeout(() => keyUpNow(code), wait));
+    else keyUpNow(code);
+  }
+
+  // Taps are queued so one click finishes before the next one moves the pointer.
+  let clickQueue = Promise.resolve();
+  const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+  function sendMouse(type, clientX, clientY, buttons) {
+    log(`sent ${type} at ${Math.round(clientX)},${Math.round(clientY)}`, 'input');
+    $('canvas').dispatchEvent(new MouseEvent(type, {
+      clientX, clientY, button: 0, buttons, bubbles: true, cancelable: true, view: window,
+    }));
+  }
+
+  function tapCanvas(x, y) {
+    const rect = $('canvas').getBoundingClientRect();
+    if (x < rect.left || x >= rect.right || y < rect.top || y >= rect.bottom) return; // black bars
+    log(`Tap at game pixel ${Math.floor((x - rect.left) * $('canvas').width / rect.width)}, `
+      + `${Math.floor((y - rect.top) * $('canvas').height / rect.height)}`);
+    clickQueue = clickQueue.then(async () => {
+      // SDL takes the position from mouse movement only, and scales it to the game
+      // itself. So send the on-screen point unscaled: move first, then click.
+      sendMouse('mousemove', x, y, 0);
+      await pause(50);
+      sendMouse('mousedown', x, y, 1);
+      await pause(80);
+      sendMouse('mouseup', x, y, 0);
+      await pause(30);
+    });
+  }
+
+  // ---------- Touch overlay ----------
+
+  // Every control registers how to let go. Toggles are kept apart: they are meant to
+  // stay on after the finger lifts, so lost-finger cleanup must not touch them.
+  const fingerResets = [];
+  const toggleResets = [];
+  let editing = false;
+
+  function releaseFingers() {
+    for (const reset of fingerResets) reset();
+  }
+
+  function releaseAll() {
+    releaseFingers();
+    for (const reset of toggleResets) reset();
+    holders.clear();
+    for (const code of [...downAt.keys()]) keyUpNow(code);
+  }
+
+  // Tracks each finger separately. The end of a touch is also watched on the window,
+  // in case the control itself never hears about it.
+  function onPointers(element, { down, move, up }) {
+    const active = new Set();
+    const end = (e) => { if (active.delete(e.pointerId)) up?.(e); };
+
+    element.addEventListener('pointerdown', (e) => {
+      if (editing || (e.pointerType === 'mouse' && e.button !== 0)) return;
+      e.preventDefault();
+      active.add(e.pointerId);
+      try { element.setPointerCapture(e.pointerId); } catch { /* pointer already gone */ }
+      down?.(e);
+    });
+    element.addEventListener('pointermove', (e) => {
+      if (!active.has(e.pointerId)) return;
+      // A mouse that moves with no button down has already been released.
+      if (e.pointerType === 'mouse' && e.buttons === 0) end(e);
+      else move?.(e);
+    });
+    element.addEventListener('lostpointercapture', end);
+    for (const type of ['pointerup', 'pointercancel']) window.addEventListener(type, end, true);
+    fingerResets.push(() => active.clear());
+  }
+
+  function setupJoystick() {
+    const stick = $('joystick');
+    // Eight 45-degree sectors, clockwise from "right".
+    const SECTORS = [
+      ['ArrowRight'], ['ArrowRight', 'ArrowDown'], ['ArrowDown'], ['ArrowDown', 'ArrowLeft'],
+      ['ArrowLeft'], ['ArrowLeft', 'ArrowUp'], ['ArrowUp'], ['ArrowUp', 'ArrowRight'],
+    ];
+    const STEP = Math.PI / 4;
+    let owner = null; // only one finger steers
+    let sector = null;
+    let held = [];
+
+    function apply(next) {
+      for (const code of held) if (!next.includes(code)) release(code, 'joystick');
+      for (const code of next) if (!held.includes(code)) press(code, 'joystick');
+      held = next;
+    }
+
+    function steer(e) {
+      if (e.pointerId !== owner) return;
+      const rect = stick.getBoundingClientRect();
+      const dx = e.clientX - (rect.left + rect.width / 2);
+      const dy = e.clientY - (rect.top + rect.height / 2);
+      const radius = rect.width / 2;
+      const distance = Math.hypot(dx, dy);
+      const reach = radius * 0.6;
+      const scale = distance > reach ? reach / distance : 1;
+      $('knob').style.transform = `translate(calc(-50% + ${dx * scale}px), calc(-50% + ${dy * scale}px))`;
+
+      if (distance < radius * 0.22) { // centre dead zone
+        sector = null;
+        apply([]);
+        return;
+      }
+      const angle = Math.atan2(dy, dx);
+      // Keep the current direction until the thumb is clearly past its edge (no flicker).
+      const off = sector === null ? Infinity
+        : Math.abs(Math.atan2(Math.sin(angle - sector * STEP), Math.cos(angle - sector * STEP)));
+      if (off > STEP / 2 + 0.09) sector = (Math.round(angle / STEP) + 8) % 8;
+      apply(SECTORS[sector]);
+    }
+
+    function reset() {
+      owner = null;
+      sector = null;
+      apply([]);
+      stick.classList.remove('held');
+      $('knob').style.transform = '';
+    }
+
+    onPointers(stick, {
+      down: (e) => {
+        if (owner !== null) return;
+        owner = e.pointerId;
+        stick.classList.add('held');
+        steer(e);
+      },
+      move: steer,
+      up: (e) => { if (e.pointerId === owner) reset(); },
+    });
+    fingerResets.push(reset);
+  }
+
+  function setupButtons() {
+    for (const button of document.querySelectorAll('#controls [data-key]')) {
+      const code = button.dataset.key;
+      const source = button.id;
+      const fingers = new Set();
+      let retrigger = null;
+
+      // This does not cancel a pending retrigger: that timer is what turns auto fire
+      // back on after a quick tap, and it checks for itself what is still held.
+      const letGo = () => {
+        fingers.clear();
+        button.classList.remove('held');
+        release(code, source);
+      };
+
+      onPointers(button, {
+        down: (e) => {
+          fingers.add(e.pointerId);
+          button.classList.add('held');
+          // With auto fire on, Z is already down: lift it briefly so this tap registers.
+          if (code === 'KeyZ' && holders.get(code)?.has('auto-fire')) {
+            holders.get(code).delete('auto-fire');
+            keyUpNow(code);
+            clearTimeout(retrigger);
+            retrigger = setTimeout(() => {
+              if ($('auto-fire').getAttribute('aria-pressed') === 'true') press(code, 'auto-fire');
+              if (fingers.size) press(code, source);
+              else release(code, source);
+              pressIfHeld(code); // in case something else is still holding it
+            }, MIN_HOLD_MS);
+          } else {
+            press(code, source);
+          }
+        },
+        up: (e) => {
+          fingers.delete(e.pointerId);
+          if (fingers.size) return;
+          button.classList.remove('held');
+          release(code, source);
+        },
+      });
+      fingerResets.push(letGo);
+    }
+
+    for (const [id, code] of [['auto-fire', 'KeyZ'], ['focus-lock', 'ShiftLeft']]) {
+      const toggle = $(id);
+      onPointers(toggle, {
+        down: () => {
+          const on = toggle.getAttribute('aria-pressed') !== 'true';
+          toggle.setAttribute('aria-pressed', String(on));
+          if (on) press(code, id);
+          else release(code, id);
+        },
+      });
+      toggleResets.push(() => toggle.setAttribute('aria-pressed', 'false'));
+    }
+  }
+
+  // Two safety nets against stuck buttons.
+  function guardAgainstStuckFingers() {
+    // 1. A new "primary" touch means no other finger is on the screen, so anything
+    //    still held is left over. This runs before the control handles the new touch.
+    window.addEventListener('pointerdown', (e) => {
+      if (e.pointerType === 'touch' && e.isPrimary) releaseFingers();
+    }, true);
+    // 2. When the browser reports that no touches remain, let everything go.
+    for (const type of ['touchend', 'touchcancel']) {
+      window.addEventListener(type, (e) => {
+        if (e.touches.length === 0) setTimeout(releaseFingers, 0); // after pointerup
+      }, { capture: true, passive: true });
+    }
+  }
+
+  // ---------- Touch layout editor ----------
+  // Sizes are in "units" that scale with the game box. A default position is measured
+  // from a corner; a moved control stores its centre as a fraction of the box.
+
+  const DEFAULTS = {
+    joystick: { w: 3.1, h: 3.1, left: 1.75, bottom: 1.75 },
+    'key-z': { w: 1.35, h: 1.35, right: 0.9, bottom: 0.9 },
+    'key-x': { w: 1.2, h: 1.2, right: 2.4, bottom: 0.9 },
+    'key-shift': { w: 1.2, h: 1.2, right: 0.9, bottom: 2.4 },
+    'key-c': { w: 1.2, h: 1.2, right: 2.4, bottom: 2.4 },
+    'focus-lock': { w: 1.05, h: 1.05, right: 0.9, bottom: 3.75 },
+    'auto-fire': { w: 1.05, h: 1.05, right: 2.4, bottom: 3.75 },
+    esc: { w: 1.3, h: 0.85, right: 0.85, top: 0.65 },
+  };
+
+  let layout = {}; // id -> { x, y, scale }, only for controls the user changed
+  let selected = null;
+  let drag = null;
+
+  function loadLayout() {
+    try {
+      const data = JSON.parse(localStorage.getItem(LAYOUT_KEY)) || {};
+      for (const id of Object.keys(DEFAULTS)) {
+        const item = data[id];
+        if (!item || !Number.isFinite(item.scale)) continue;
+        const placed = Number.isFinite(item.x) && Number.isFinite(item.y);
+        layout[id] = { scale: Math.min(2, Math.max(0.5, item.scale)), ...(placed && { x: item.x, y: item.y }) };
+      }
+    } catch { /* use the defaults */ }
+  }
+
+  function saveLayout() {
+    try { localStorage.setItem(LAYOUT_KEY, JSON.stringify(layout)); } catch { /* not saved */ }
+  }
+
+  const clamp = (value, min, max) => Math.min(Math.max(value, min), Math.max(min, max));
+
+  function placeControl(id) {
+    const area = $('controls');
+    const width = area.clientWidth;
+    const height = area.clientHeight;
+    if (!width || !height) return; // hidden; the ResizeObserver will call again
+
+    const unit = clamp(Math.min(width, height) * 0.095, 34, 72);
+    const base = DEFAULTS[id];
+    const custom = layout[id] || {};
+    const scale = custom.scale || 1;
+    const w = base.w * unit * scale;
+    const h = base.h * unit * scale;
+
+    let cx;
+    let cy;
+    if (custom.x !== undefined) {
+      cx = custom.x * width;
+      cy = custom.y * height;
+    } else {
+      cx = base.left !== undefined ? base.left * unit : width - base.right * unit;
+      cy = base.top !== undefined ? base.top * unit : height - base.bottom * unit;
+    }
+
+    const element = $(id);
+    element.style.width = `${w}px`;
+    element.style.height = `${h}px`;
+    element.style.left = `${clamp(cx - w / 2, 0, width - w)}px`; // always fully on screen
+    element.style.top = `${clamp(cy - h / 2, 0, height - h)}px`;
+    element.style.fontSize = `${unit * scale * (element.classList.contains('toggle') ? 0.25 : 0.34)}px`;
+  }
+
+  function placeAll() {
+    for (const id of Object.keys(DEFAULTS)) placeControl(id);
+  }
+
+  const centreOf = (element) => ({
+    x: element.offsetLeft + element.offsetWidth / 2,
+    y: element.offsetTop + element.offsetHeight / 2,
+  });
+
+  // Keeps the panel from covering the control being worked on.
+  function placeEditor() {
+    const nearTop = selected && centreOf($(selected)).y < $('controls').clientHeight * 0.45;
+    $('editor').classList.toggle('low', Boolean(nearTop));
+  }
+
+  function selectControl(id) {
+    if (selected) $(selected).classList.remove('selected');
+    selected = id;
+    const size = $('size');
+    size.disabled = !id;
+    if (id) {
+      $(id).classList.add('selected');
+      size.value = Math.round((layout[id]?.scale || 1) * 100);
+      $('editor-label').textContent = `${$(id).dataset.name}: ${size.value}%`;
+    } else {
+      size.value = 100;
+      $('editor-label').textContent = 'Tap a button to select it. Drag to move.';
+    }
+    placeEditor();
+  }
+
+  function setEditing(on) {
+    if (on === editing) return;
+    releaseAll();
+    editing = on;
+    drag = null;
+    $('overlay').classList.toggle('editing', on);
+    $('editor').hidden = !on;
+    $('edit-controls').setAttribute('aria-pressed', String(on));
+    selectControl(null);
+    if (!on) saveLayout();
+  }
+
+  function setupEditor() {
+    for (const id of Object.keys(DEFAULTS)) {
+      const element = $(id);
+
+      element.addEventListener('pointerdown', (e) => {
+        if (!editing || drag) return; // one control moves at a time
+        e.preventDefault();
+        selectControl(id);
+        try { element.setPointerCapture(e.pointerId); } catch { /* pointer already gone */ }
+        drag = { id, pointer: e.pointerId, x: e.clientX, y: e.clientY, from: centreOf(element), moved: false };
+      });
+
+      element.addEventListener('pointermove', (e) => {
+        if (!drag || drag.id !== id || drag.pointer !== e.pointerId) return;
+        const dx = e.clientX - drag.x;
+        const dy = e.clientY - drag.y;
+        if (!drag.moved && Math.hypot(dx, dy) < 5) return; // a plain tap must not nudge it
+        drag.moved = true;
+        const width = $('controls').clientWidth;
+        const height = $('controls').clientHeight;
+        const halfW = element.offsetWidth / 2;
+        const halfH = element.offsetHeight / 2;
+        layout[id] = {
+          scale: layout[id]?.scale || 1,
+          x: clamp(drag.from.x + dx, halfW, width - halfW) / width,
+          y: clamp(drag.from.y + dy, halfH, height - halfH) / height,
+        };
+        placeControl(id);
+      });
+
+      element.addEventListener('lostpointercapture', (e) => endDrag(e));
+    }
+
+    function endDrag(e) {
+      if (!drag || drag.pointer !== e.pointerId) return;
+      drag = null;
+      placeEditor();
+      saveLayout();
+    }
+    for (const type of ['pointerup', 'pointercancel']) window.addEventListener(type, endDrag, true);
+    // Drop a drag whose end never arrived.
+    window.addEventListener('pointerdown', (e) => {
+      if (e.pointerType === 'touch' && e.isPrimary) drag = null;
+    }, true);
+
+    $('size').addEventListener('input', () => {
+      if (!selected) return;
+      layout[selected] = { ...layout[selected], scale: Number($('size').value) / 100 };
+      placeControl(selected);
+      $('editor-label').textContent = `${$(selected).dataset.name}: ${$('size').value}%`;
+    });
+    $('size').addEventListener('change', saveLayout);
+
+    $('edit-controls').addEventListener('click', () => setEditing(!editing));
+    $('done-editing').addEventListener('click', () => setEditing(false));
+    $('reset-layout').addEventListener('click', () => {
+      if (!window.confirm('Put every button back to its default place and size?')) return;
+      layout = {};
+      saveLayout();
+      placeAll();
+      selectControl(null);
+    });
+
+    new ResizeObserver(() => { placeAll(); placeEditor(); }).observe($('controls'));
+  }
+
+  // The controls are on screen whenever they are switched on, even before a game
+  // runs, so they can be arranged first.
+  function showOverlay() {
+    releaseAll();
+    const show = $('show-touch').checked;
+    if (!show) setEditing(false);
+    $('overlay').hidden = !show;
+    $('placeholder').hidden = running;
+  }
+
+  function setExpanded(on) {
+    releaseAll();
+    $('game-container').classList.toggle('expanded', on);
+    document.body.classList.toggle('locked', on);
+    $('exit-expand').hidden = !on;
+  }
+
+  function setupTouch() {
+    loadLayout();
+    setupJoystick();
+    setupButtons();
+    setupEditor();
+    guardAgainstStuckFingers();
+    onPointers($('tap-layer'), { down: (e) => tapCanvas(e.clientX, e.clientY) });
+    // While editing, tapping empty space is the one thing that clears the selection.
+    $('tap-layer').addEventListener('pointerdown', (e) => {
+      if (!editing) return;
+      e.preventDefault();
+      if (!drag) selectControl(null);
+    });
+
+    const container = $('game-container');
+    // Stops Safari's zoom, scroll, magnifier and long-press gestures. Pointer events still
+    // fire. The editor and corner buttons are left alone so the slider and taps work.
+    for (const type of ['touchstart', 'touchmove', 'touchend', 'gesturestart', 'gesturechange',
+      'dblclick', 'contextmenu', 'selectstart']) {
+      container.addEventListener(type, (e) => {
+        if (e.target.closest?.('#editor, #edit-controls, #exit-expand')) return;
+        if (e.cancelable) e.preventDefault();
+      }, { passive: false });
+    }
+
+    // Never leave a key stuck when the page loses focus or the screen turns.
+    window.addEventListener('blur', releaseAll);
+    window.addEventListener('pagehide', releaseAll);
+    window.addEventListener('orientationchange', releaseAll);
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) return;
+      releaseAll();
+      if (running) window.FS?.syncfs(false, (error) => { if (error) log(`Wine drive save error: ${error.message || error}`, 'storage'); });
+    });
+    showOverlay();
+  }
+
+  // ---------- Launch, run, stop ----------
+
+
+  async function launch(event) {
+    event.preventDefault();
+    if (started) return;
+    if (!selection && savedGame === null) {
+      setStatus('There is no saved game. Choose a .zip first.', true);
+      return;
+    }
+    if (!baseImage) startBaseImage(); // retry after an earlier failure
+
+    saveSettings();
+    started = true;
+    lockSetup();
+    showSaved();
+    let engineTouched = false; // after this, only a reload gives a clean start
+
+    try {
+      await startup;
+      if (!(await acquireLock())) {
+        throw new Error('Another tab of this site is installing or running a game. Close it first.');
+      }
+
+      if (selection || savedGame?.legacy) {
+        const installed = await runInstall();
+        // Start the emulator on a fresh page, without the install's leftover memory.
+        try { sessionStorage.setItem(NOTICE_KEY, `Installed and verified ${installed.name}. Tap Launch to play.`); } catch { /* ignore */ }
+        // A reload would cut the base image download short and restart it from zero.
+        if (baseLoading && baseImage) {
+          setStatus('Installed and verified. Waiting for the base Wine image to finish downloading before reloading…');
+          await baseImage.catch(() => {});
+        }
+        setStatus('Installed and verified. Reloading to free memory…');
+        storeLog();
+        started = false;
+        location.reload();
+        return;
+      }
+
+      manifest = await library.current();
+      if (!manifest) {
+        await loadSavedRecord();
+        throw new Error('There is no saved game. Choose a .zip first.');
+      }
+
+      setStatus('Checking Boxedwine files…');
+      await checkFiles();
+      $('base-reload').disabled = true;
+      setStatus('Waiting for the base Wine image…');
+      const rootBytes = await baseImage;
+      engineTouched = true;
+      await prepareLazyJit();
+      if (lazyJit.mode !== 'off') await discardSavedRegistry();
+      configureShell(rootBytes);
+      baseImage = null; // the engine has its own reference now
+      setStatus('Loading Boxedwine…');
+      journal.write({ kind: 'load', state: 'running', phase: 'starting' });
+      await loadEngine();
+      engineLoaded = true;
+      checkEngineHooks();
+      await waitUntilReady();
+
+      setStatus('Loading the game into the emulator…');
+      const root = `${Config.d_drive}/${GAME_DIR}`;
+      const wantLazy = PAGE_PARAMS.get('lazy') === '1' || PAGE_PARAMS.get('lazybgm') === '1';
+      const lazy = wantLazy
+        ? {
+          minSize: (Number(PAGE_PARAMS.get('lazymin')) || 4096) * 1024,
+          cacheBytes: (Number(PAGE_PARAMS.get('lazycache')) || 16) * 1048576,
+          log: (text) => log(text, 'memory'),
+        }
+        : null;
+      if (lazy) log('Lazy files are on: big game files stay in browser storage and are read when the game asks for them.', 'memory');
+      const report = await Dock.installer.loadIntoDrive({
+        library, manifest, FS: window.FS, root, onProgress: createProgressView(), lazy,
+      });
+      journal.clear(); // loading finished, so there is nothing to report next time
+      log(`Game loaded and checked in the emulator drive (${JSON.stringify(report.phaseMs)} ms).`, 'install');
+      $('install-panel').hidden = true;
+      saveSync = Dock.installer.createSaveSync({
+        library, installId: manifest.id, FS: window.FS, root,
+        onSaved: (path, what) => log(`Game file ${what}: ${path}`, 'storage'),
+      });
+      startSaving();
+      $('stop').disabled = false;
+
+      const programs = manifest.programs.map((path) => `/${GAME_DIR}/${path}`).filter((path) => {
+        try { window.FS.stat(`${Config.d_drive}${path}`); return true; } catch { return false; }
+      });
+      if (!programs.length) throw new Error('The installed game has no program left to run.');
+      showPrograms(programs);
+    } catch (error) {
+      journal.clear(); // this failure was handled and is shown to the user
+      if (engineTouched) {
+        if (!engineLoaded) $('base-reload').disabled = true;
+        $('stop').disabled = false;
+      } else {
+        dropLock();
+        unlockSetup();
+      }
+      setStatus(error.message || String(error), true);
+    }
+  }
+
+  // Boxedwine's Wine garbles a program name with Japanese characters when it comes in on
+  // the command line, and then cannot find the file (black screen, "not found" in the
+  // log). So such a program is run from an ASCII-named copy in the same folder. This
+  // does not change how the game opens its own Japanese-named data files; that part
+  // depends on the Japanese locale setting and is not verified.
+  function asciiProgram(path) {
+    const slash = path.lastIndexOf('/');
+    if (!/[^\x00-\x7f]/.test(path.slice(slash + 1))) return path;
+    const alias = `${path.slice(0, slash + 1)}anytouhou-run.exe`;
+    try {
+      window.FS.writeFile(`${Config.d_drive}${alias}`, window.FS.readFile(`${Config.d_drive}${path}`));
+      log(`"${path.slice(slash + 1)}" has non-ASCII characters in its name. Running a copy named anytouhou-run.exe instead.`, 'files');
+      return alias;
+    } catch (error) {
+      log(`Could not make an ASCII-named copy: ${error.message || error}. Using the original name.`, 'error');
+      return path;
+    }
+  }
+
+  // ---------- JIT cache recording ----------
+  // With ?record=1 the engine keeps every block it translates. This saves them as a zip, minus
+  // the blocks that came from the game's own program files, so the zip holds only Wine and
+  // Linux code and is safe to publish. Put the result next to the page as wasm-jit-modules.zip.
+  function peRange(bytes) {
+    // [ImageBase, ImageBase + SizeOfImage) of a 32-bit Windows program, or null.
+    if (bytes.length < 0x100) return null;
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    if (view.getUint16(0, true) !== 0x5a4d) return null;
+    const pe = view.getUint32(0x3c, true);
+    if (pe + 0x60 > bytes.length || view.getUint32(pe, true) !== 0x00004550) return null;
+    const optional = pe + 24;
+    if (view.getUint16(optional, true) !== 0x10b) return null; // 32-bit programs only
+    const base = view.getUint32(optional + 28, true);
+    const size = view.getUint32(optional + 56, true);
+    return size ? { base, end: base + size } : null;
+  }
+
+  function gameProgramRanges(exePath) {
+    const folder = exePath.slice(0, exePath.lastIndexOf('/') + 1);
+    const names = window.FS.readdir(`${Config.d_drive}${folder}`).filter((n) => /\.(exe|dll)$/i.test(n));
+    const ranges = [];
+    for (const name of names) {
+      try {
+        const range = peRange(window.FS.readFile(`${Config.d_drive}${folder}${name}`));
+        if (range) ranges.push({ name, ...range });
+      } catch (error) { /* a file that cannot be read cannot have been run */ }
+    }
+    return ranges;
+  }
+
+  const hex8 = (n) => (n >>> 0).toString(16).padStart(8, '0');
+
+  // Writes a zip without holding a second full copy in memory: each file is compressed on its own,
+  // and finished pieces are moved into a Blob every few MB (the browser may keep a big Blob on disk).
+  // A phone tab that already holds the whole emulator could not afford the old all-at-once zip.
+  const CRC_TABLE = (() => {
+    const t = new Uint32Array(256);
+    for (let n = 0; n < 256; n++) {
+      let c = n;
+      for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+      t[n] = c >>> 0;
+    }
+    return t;
+  })();
+  function crc32(bytes) {
+    let c = 0xffffffff;
+    for (let i = 0; i < bytes.length; i++) c = CRC_TABLE[(c ^ bytes[i]) & 255] ^ (c >>> 8);
+    return (c ^ 0xffffffff) >>> 0;
+  }
+  async function deflateRaw(bytes) {
+    const stream = new Blob([bytes]).stream().pipeThrough(new CompressionStream('deflate-raw'));
+    return new Uint8Array(await new Response(stream).arrayBuffer());
+  }
+  async function zipLowMemory(items, onProgress) {
+    const canDeflate = typeof CompressionStream === 'function';
+    const encoder = new TextEncoder();
+    let blob = new Blob([]);
+    let parts = [];
+    let partBytes = 0;
+    let offset = 0;
+    const central = [];
+    let rawTotal = 0;
+    for (let i = 0; i < items.length; i++) {
+      const data = items[i].data instanceof Uint8Array ? items[i].data : new Uint8Array(items[i].data);
+      const name = encoder.encode(items[i].name);
+      const crc = crc32(data);
+      let body = data;
+      let method = 0;
+      if (canDeflate && data.length > 64) {
+        const packed = await deflateRaw(data);
+        if (packed.length < data.length) { body = packed; method = 8; }
+      }
+      const head = new Uint8Array(30 + name.length);
+      const hv = new DataView(head.buffer);
+      hv.setUint32(0, 0x04034b50, true); hv.setUint16(4, 20, true); hv.setUint16(6, 0x0800, true);
+      hv.setUint16(8, method, true); hv.setUint32(14, crc, true);
+      hv.setUint32(18, body.length, true); hv.setUint32(22, data.length, true);
+      hv.setUint16(26, name.length, true); head.set(name, 30);
+      const entry = new Uint8Array(46 + name.length);
+      const ev = new DataView(entry.buffer);
+      ev.setUint32(0, 0x02014b50, true); ev.setUint16(4, 20, true); ev.setUint16(6, 20, true); ev.setUint16(8, 0x0800, true);
+      ev.setUint16(10, method, true); ev.setUint32(16, crc, true);
+      ev.setUint32(20, body.length, true); ev.setUint32(24, data.length, true);
+      ev.setUint16(28, name.length, true); ev.setUint32(42, offset, true); entry.set(name, 46);
+      central.push(entry);
+      parts.push(head, body);
+      partBytes += head.length + body.length;
+      offset += head.length + body.length;
+      rawTotal += data.length;
+      if (partBytes > 8 * 1048576) { blob = new Blob([blob, ...parts]); parts = []; partBytes = 0; }
+      if (i % 500 === 0) { onProgress?.(i, items.length); await pause(0); }
+    }
+    let centralSize = 0;
+    for (const e of central) centralSize += e.length;
+    const end = new Uint8Array(22);
+    const dv = new DataView(end.buffer);
+    dv.setUint32(0, 0x06054b50, true); dv.setUint16(8, items.length, true); dv.setUint16(10, items.length, true);
+    dv.setUint32(12, centralSize, true); dv.setUint32(16, offset, true);
+    blob = new Blob([blob, ...parts, ...central, end], { type: 'application/zip' });
+    return { blob, rawTotal };
+  }
+  function saveFile(blob, name) {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+  }
+  // Writes the log to storage now, so a tab that is killed during a heavy step still shows how far it got.
+  const checkpoint = async (text) => { log(text, 'jit'); flushLog(); storeLog(); await pause(60); };
+
+  // ---------- Recorded JIT cache kept on disk between "Save" and "Download" ----------
+  // Saving happens in two page loads. While the emulator runs, the recorded blocks are moved into
+  // IndexedDB in small batches (disk, a few MB in memory at a time). Then the page reloads, which
+  // frees everything the emulator held, and the zip is built from IndexedDB on the fresh page.
+  const JIT_DB = 'anytouhou-jit-recording';
+  function jitDb() {
+    return new Promise((resolve, reject) => {
+      const request = indexedDB.open(JIT_DB, 1);
+      request.onupgradeneeded = () => { request.result.createObjectStore('blocks'); request.result.createObjectStore('meta'); };
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+  }
+  const jitTx = (db, stores, mode, fn) => new Promise((resolve, reject) => {
+    const tx = db.transaction(stores, mode);
+    let result;
+    tx.oncomplete = () => resolve(result);
+    tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error || new Error('storage write was aborted'));
+    result = fn(tx);
+  });
+  const reqValue = (request) => new Promise((resolve, reject) => { request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error); });
+
+  async function readJitMeta() {
+    try {
+      const db = await jitDb();
+      const tx = db.transaction('meta', 'readonly');
+      const meta = await reqValue(tx.objectStore('meta').get('info'));
+      db.close();
+      return meta || null;
+    } catch { return null; }
+  }
+
+  // Builds the zip from the stored blocks, a batch at a time, and downloads it.
+  async function downloadStoredJitCache() {
+    const button = $('jit-save');
+    button.disabled = true;
+    try {
+      const meta = await readJitMeta();
+      if (!meta || !meta.complete) throw new Error('No finished recording is stored.');
+      const db = await jitDb();
+      const encoder = new TextEncoder();
+      const canDeflate = typeof CompressionStream === 'function';
+      let blob = new Blob([]);
+      let parts = [];
+      let partBytes = 0;
+      let offset = 0;
+      let count = 0;
+      let rawTotal = 0;
+      const central = [];
+      let lastKey = null;
+      for (;;) {
+        // One short read transaction per batch; compressing happens outside it.
+        const batch = await new Promise((resolve, reject) => {
+          const out = [];
+          const tx = db.transaction('blocks', 'readonly');
+          const range = lastKey === null ? null : IDBKeyRange.lowerBound(lastKey, true);
+          const request = tx.objectStore('blocks').openCursor(range);
+          request.onsuccess = () => {
+            const cursor = request.result;
+            if (!cursor || out.length >= 5) { resolve(out); return; }
+            out.push([cursor.key, cursor.value]);
+            cursor.continue();
+          };
+          request.onerror = () => reject(request.error);
+        });
+        if (!batch.length) break;
+        // Each stored record is a pack (names, sizes, one Blob) or, from older builds, one block.
+        const entries = [];
+        for (const [key, value] of batch) {
+          lastKey = key;
+          if (value && value.names) {
+            const all = new Uint8Array(await value.data.arrayBuffer());
+            let at = 0;
+            value.names.forEach((name, k) => { entries.push([name, all.subarray(at, at + value.sizes[k])]); at += value.sizes[k]; });
+          } else {
+            entries.push([key, value instanceof Blob ? new Uint8Array(await value.arrayBuffer()) : value instanceof Uint8Array ? value : new Uint8Array(value)]);
+          }
+        }
+        for (const [key, data] of entries) {
+          const name = encoder.encode(key);
+          const crc = crc32(data);
+          let body = data;
+          let method = 0;
+          if (canDeflate && data.length > 64) {
+            const packed = await deflateRaw(data);
+            if (packed.length < data.length) { body = packed; method = 8; }
+          }
+          const head = new Uint8Array(30 + name.length);
+          const hv = new DataView(head.buffer);
+          hv.setUint32(0, 0x04034b50, true); hv.setUint16(4, 20, true); hv.setUint16(6, 0x0800, true);
+          hv.setUint16(8, method, true); hv.setUint32(14, crc, true);
+          hv.setUint32(18, body.length, true); hv.setUint32(22, data.length, true);
+          hv.setUint16(26, name.length, true); head.set(name, 30);
+          const entry = new Uint8Array(46 + name.length);
+          const ev = new DataView(entry.buffer);
+          ev.setUint32(0, 0x02014b50, true); ev.setUint16(4, 20, true); ev.setUint16(6, 20, true); ev.setUint16(8, 0x0800, true);
+          ev.setUint16(10, method, true); ev.setUint32(16, crc, true);
+          ev.setUint32(20, body.length, true); ev.setUint32(24, data.length, true);
+          ev.setUint16(28, name.length, true); ev.setUint32(42, offset, true); entry.set(name, 46);
+          central.push(entry);
+          parts.push(head, body);
+          partBytes += head.length + body.length;
+          offset += head.length + body.length;
+          rawTotal += data.length;
+          count++;
+          if (partBytes > 8 * 1048576) { blob = new Blob([blob, ...parts]); parts = []; partBytes = 0; }
+        }
+        setStatus(`Building the JIT cache zip: ${count} of ${meta.count} files…`);
+        await pause(0);
+      }
+      db.close();
+      let centralSize = 0;
+      for (const e of central) centralSize += e.length;
+      const end = new Uint8Array(22);
+      const dv = new DataView(end.buffer);
+      dv.setUint32(0, 0x06054b50, true); dv.setUint16(8, count, true); dv.setUint16(10, count, true);
+      dv.setUint32(12, centralSize, true); dv.setUint32(16, offset, true);
+      blob = new Blob([blob, ...parts, ...central, end], { type: 'application/zip' });
+      log(`JIT cache zip built from storage: ${count} files, ${(blob.size / 1e6).toFixed(1)} MB (${(rawTotal / 1e6).toFixed(0)} MB before compression).`, 'jit');
+      if (count !== meta.count) log(`Warning: ${meta.count} files were stored but ${count} were read back.`, 'error');
+      saveFile(blob, meta.file);
+      setStatus(`Downloaded ${meta.file}. Upload it into test/ with this name.`);
+    } catch (error) {
+      log(`Building the JIT cache zip failed: ${error.message || error}`, 'error');
+      setStatus(`Could not build the JIT cache zip: ${error.message || error}`, true);
+    } finally {
+      button.disabled = false;
+    }
+  }
+
+
+  // Lists the browser databases of this site with their stores and record counts. Used to see
+  // whether the engine already keeps recorded JIT blocks on disk by itself.
+  async function logStorageReport() {
+    if (!indexedDB.databases) return;
+    try {
+      const list = await indexedDB.databases();
+      for (const info of list) {
+        if (!info.name) continue;
+        const db = await new Promise((resolve, reject) => {
+          const r = indexedDB.open(info.name);
+          r.onsuccess = () => resolve(r.result);
+          r.onerror = () => reject(r.error);
+          r.onupgradeneeded = () => { r.transaction.abort(); };
+        }).catch(() => null);
+        if (!db) { log(`Storage: database "${info.name}" could not be opened`, 'storage'); continue; }
+        const parts = [];
+        for (const name of Array.from(db.objectStoreNames)) {
+          try {
+            const count = await new Promise((resolve, reject) => {
+              const r = db.transaction(name, 'readonly').objectStore(name).count();
+              r.onsuccess = () => resolve(r.result);
+              r.onerror = () => reject(r.error);
+            });
+            parts.push(`${name}=${count}`);
+          } catch { parts.push(`${name}=?`); }
+        }
+        db.close();
+        log(`Storage: database "${info.name}" v${info.version}: ${parts.join(', ') || 'no stores'}`, 'storage');
+      }
+    } catch (error) {
+      log(`Storage report failed: ${error.message || error}`, 'storage');
+    }
+  }
+
+  async function offerStoredJitCache() {
+    const meta = await readJitMeta();
+    if (!meta || !meta.complete) return;
+    const button = $('jit-save');
+    button.textContent = `Download recorded JIT cache (${meta.count} blocks, ${meta.engine})`;
+    button.hidden = false;
+    button.onclick = downloadStoredJitCache;
+    log(`A recorded JIT cache is stored (${meta.count} blocks, engine ${meta.engine}, recorded ${meta.savedAt}). Press "${button.textContent}" to download it.`, 'jit');
+  }
+
+  // ---------- Saving while recording ----------
+  // Every few seconds the blocks recorded since the last time are moved to browser storage (disk):
+  // the game's own code is left out, the rest is written in small batches. So when the run ends
+  // there is almost nothing left to save, and nothing big ever has to be done at once.
+  const jitRec = {
+    db: null, ranges: null, stored: new Set(), seen: new Set(), kept: 0, dropped: 0,
+    busy: false, timer: null, flushes: 0, failed: false, regions: new Map(), packs: 0,
+  };
+
+  async function jitRecStart() {
+    if (jitRec.timer) return;
+    try {
+      jitRec.db = await jitDb();
+      await jitTx(jitRec.db, ['blocks', 'meta'], 'readwrite', (tx) => { tx.objectStore('blocks').clear(); tx.objectStore('meta').clear(); });
+      log('JIT cache: recording to browser storage as the game runs (every 3 s, ~200 blocks per stored record).', 'jit');
+    } catch (error) {
+      jitRec.failed = true;
+      log(`JIT cache: browser storage could not be opened: ${error.message || error}`, 'error');
+      return;
+    }
+    jitRec.timer = setInterval(() => { jitRecFlush(false).catch(() => {}); }, 3000);
+  }
+
+  // Moves the blocks that are not stored yet. Returns how many were added.
+  async function jitRecFlush(final) {
+    if (jitRec.busy || jitRec.failed || !jitRec.db) return 0;
+    const cache = typeof Module !== 'undefined' ? Module.wasmJitCache : null;
+    if (!cache || !cache.size) return 0;
+    jitRec.busy = true;
+    try {
+      if (!jitRec.ranges) {
+        const ranges = gameProgramRanges($('exe').value);
+        if (!ranges.some((r) => $('exe').value.toLowerCase().endsWith(`/${r.name.toLowerCase()}`) || /anytouhou-run\.exe$/i.test(r.name))) return 0; // the program is not readable yet
+        jitRec.ranges = ranges;
+        log(`Game program ranges that will be left out: ${ranges.map((r) => `${r.name} ${hex8(r.base)}-${hex8(r.end)}`).join(', ')}`, 'jit');
+      }
+      const inGame = (eip) => jitRec.ranges.some((r) => eip >= r.base && eip < r.end);
+      const fresh = [];
+      const limit = final ? Infinity : 2000; // at most this many per round while playing
+      for (const [k, data] of cache) {
+        const key = String(k);
+        if (jitRec.seen.has(key)) continue;
+        const parsed = parseWasmJitCacheKey(key);
+        if (!parsed) continue;
+        jitRec.seen.add(key);
+        const region = hex8(parsed.eip).slice(0, 2);
+        const count = jitRec.regions.get(region) || [0, 0];
+        if (inGame(parsed.eip)) { jitRec.dropped++; count[1]++; } else { fresh.push([key, data]); count[0]++; }
+        jitRec.regions.set(region, count);
+        if (fresh.length >= limit) break;
+      }
+      // Safari stores each value as its own file, which is slow (about 30 per second), so ~200
+      // blocks are packed into one stored record: their names, their sizes and one Blob of all bytes.
+      const PACK = 200;
+      for (let i = 0; i < fresh.length; i += PACK) {
+        const slice = fresh.slice(i, i + PACK);
+        const record = {
+          names: slice.map(([key]) => `${key}.wasm`),
+          sizes: slice.map(([, data]) => data.byteLength),
+          data: new Blob(slice.map(([, data]) => data)),
+        };
+        const id = `pack-${String(jitRec.packs++).padStart(5, '0')}`;
+        await jitTx(jitRec.db, ['blocks'], 'readwrite', (tx) => { tx.objectStore('blocks').put(record, id); });
+        for (const [key] of slice) jitRec.stored.add(key);
+        if (final) {
+          setStatus(`Saving the JIT cache: ${jitRec.stored.size} blocks stored…`);
+          if (((i / PACK) | 0) % 10 === 0) log(`JIT cache: ${jitRec.stored.size} Wine blocks stored so far`, 'jit');
+        }
+        await pause(0);
+      }
+      jitRec.kept = jitRec.stored.size;
+      jitRec.flushes++;
+      if (fresh.length && (jitRec.flushes <= 5 || jitRec.flushes % 5 === 0 || final)) {
+        log(`JIT cache: ${jitRec.kept} Wine blocks in storage (+${fresh.length}), ${jitRec.dropped} game blocks left out.`, 'jit');
+        storeLog();
+      }
+      return fresh.length;
+    } catch (error) {
+      jitRec.failed = true;
+      log(`JIT cache: writing to browser storage failed: ${error.message || error}`, 'error');
+      return 0;
+    } finally {
+      jitRec.busy = false;
+    }
+  }
+
+  // Ends the recording: stores what is left plus the block list, then reloads the page so the
+  // emulator's memory is freed. The fresh page offers the download.
+  async function saveJitCache() {
+    const button = $('jit-save');
+    button.disabled = true;
+    try {
+      if (jitRec.failed) throw new Error('writing to browser storage failed during the run (see the log above)');
+      if (typeof Module._wasm_jit_mt_prepare_export === 'function') Module._wasm_jit_mt_prepare_export();
+      clearInterval(jitRec.timer);
+      jitRec.timer = null;
+      while (jitRec.busy) await pause(50);
+      await checkpoint('Saving the JIT cache: storing the last blocks…');
+      for (let round = 0; round < 50; round++) {
+        if (!(await jitRecFlush(true))) break;
+      }
+      if (jitRec.failed) throw new Error('writing to browser storage failed (see the log above)');
+      if (!jitRec.kept) throw new Error('No Wine blocks were recorded. Is this the ?record=1 page, and has the game run?');
+      for (const key of jitRec.stored) if (jitRec.ranges.some((r) => { const e = parseWasmJitCacheKey(key).eip; return e >= r.base && e < r.end; })) throw new Error('Internal check failed: a game block was kept. Do not upload anything from this run.');
+      if (Module.wasmJitBlockMeta && Module.wasmJitBlockMeta.size > 0) {
+        const entries = Array.from(Module.wasmJitBlockMeta.values()).filter((e) => e && jitRec.stored.has(e.key)).sort((x, y) => (x.key < y.key ? -1 : x.key > y.key ? 1 : 0));
+        const manifest = { version: 1, cacheVersion: BOXEDWINE_WASM_JIT_CACHE_VERSION, generatedAt: new Date().toISOString(), entryCount: entries.length, runtime: Module.wasmJitRuntimeConstants || null, entries };
+        const bytes = new TextEncoder().encode(JSON.stringify(manifest));
+        const record = { names: ['boxedwine-jit-manifest.json'], sizes: [bytes.length], data: new Blob([bytes]) };
+        await jitTx(jitRec.db, ['blocks'], 'readwrite', (tx) => { tx.objectStore('blocks').put(record, 'manifest'); });
+      }
+      log(`JIT cache: ${jitRec.kept} Wine blocks kept, ${jitRec.dropped} game blocks left out.`, 'jit');
+      log(`Blocks per 16 MB address region (kept/left out): ${[...jitRec.regions].sort().map(([r, [k, d]]) => `${r}xxxxxx ${k}/${d}`).join('  ')}`, 'jit');
+      const count = jitRec.stored.size + (Module.wasmJitBlockMeta && Module.wasmJitBlockMeta.size > 0 ? 1 : 0);
+      const meta = { complete: true, count, file: JIT_CACHE_FILE, engine: VARIANT, savedAt: new Date().toISOString() };
+      await jitTx(jitRec.db, ['meta'], 'readwrite', (tx) => { tx.objectStore('meta').put(meta, 'info'); });
+      jitRec.db.close();
+      await checkpoint(`Saving the JIT cache: done, ${count} files are in storage. Reloading to free the emulator's memory; then press "Download recorded JIT cache".`);
+      location.reload();
+    } catch (error) {
+      log(`Saving the JIT cache failed: ${error.message || error}`, 'error');
+      setStatus(`Could not save the JIT cache: ${error.message || error}`, true);
+    } finally {
+      button.disabled = false;
+    }
+  }
+
+  // ---------- Autopilot ----------
+  // For recording the JIT cache without watching the game: the picture is hidden (see styles.css)
+  // and keys are sent the way the on-screen buttons send them. The menus are walked with the
+  // confirm key, then the ship holds the shot key and wanders about, bombing now and then. Holding
+  // the shot key also moves through any talking and a continue question. Last, the pause menu.
+  let autopilotStop = false;
+  async function runAutopilot() {
+    const wait = (Number(PAGE_PARAMS.get('autowait')) || 45) * 1000;
+    const minutes = Number(PAGE_PARAMS.get('autominutes')) || 4;
+    const tap = async (code, hold = 180) => { press(code, 'auto'); await pause(hold); release(code, 'auto'); };
+    const alive = () => !autopilotStop && $('stop') && !$('stop').disabled;
+    const arrows = ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'];
+    log(`Autopilot: the picture is hidden. Starting in ${wait / 1000} s, playing for ${minutes} min.`, 'jit');
+    await pause(wait);
+    for (let i = 0; i < 6 && alive(); i++) { await tap('KeyZ'); await pause(2500); } // title, difficulty, character, shot type
+    log('Autopilot: playing.', 'jit');
+    press('KeyZ', 'auto');
+    const end = performance.now() + minutes * 60000;
+    let held = [];
+    while (performance.now() < end && alive()) {
+      for (const code of held) release(code, 'auto');
+      held = [];
+      for (const code of arrows) if (Math.random() < 0.3) { press(code, 'auto'); held.push(code); }
+      if (Math.random() < 0.3) { press('ShiftLeft', 'auto'); held.push('ShiftLeft'); }
+      if (Math.random() < 0.04) tap('KeyX');
+      await pause(300 + Math.random() * 600);
+    }
+    for (const code of held) release(code, 'auto');
+    release('KeyZ', 'auto');
+    if (alive()) {
+      await tap('Escape'); await pause(1500);
+      await tap('ArrowDown'); await pause(800);
+      await tap('KeyZ'); await pause(4000);
+    }
+    log('Autopilot: finished.', 'jit');
+    if (RECORDING && alive()) { await saveJitCache(); return; }
+    setStatus('Autopilot finished. You can save the JIT cache.');
+  }
+
+  function runProgram() {
+    try {
+      // The engine adds LANG/LC_ALL=en_US.UTF-8 only when they are not given. glibc lets LC_ALL
+      // override LANG, so this one value is enough. The shell's env parameter needs quoted
+      // text, so the value is set directly.
+      Config.envProp = $('japanese').checked ? 'LC_ALL=ja_JP.UTF-8' : '';
+      $('placeholder').hidden = true;
+      $('exe-picker').hidden = true;
+      $('fullscreen').disabled = false;
+      log(`Running ${$('exe').value}; resolution ${$('resolution').value}, sound ${$('sound').checked}, Japanese locale ${$('japanese').checked}`);
+      execute(asciiProgram($('exe').value));
+      $('custom').disabled = true;
+      running = true;
+      showOverlay();
+      $('canvas').focus();
+      setStatus('Started.');
+    } catch (error) {
+      setStatus(`Could not start the program: ${error.message}. Press "Stop and reload".`, true);
+    }
+  }
+
+  // A running engine cannot be unloaded, so stopping means saving and reloading.
+  async function stop() {
+    $('stop').disabled = true;
+    releaseAll();
+    if (engineLoaded && window.FS) {
+      setStatus('Saving…');
+      clearInterval(saveTimer);
+      try {
+        await Promise.race([
+          (async () => {
+            await flushSaves(true);
+            await new Promise((resolve, reject) => window.FS.syncfs(false, (e) => (e ? reject(e) : resolve())));
+          })(),
+          new Promise((_, reject) => setTimeout(() => reject(new Error('timed out')), 20000)),
+        ]);
+      } catch (error) {
+        const leave = window.confirm('Saving could not be confirmed. Reload anyway? Recent progress may be lost.');
+        if (!leave) {
+          if (saveSync) startSaving();
+          $('stop').disabled = false;
+          setStatus(`Not reloaded. Save error: ${error.message || error}`, true);
+          return;
+        }
+      }
+    }
+    started = false; // skips the leave-page warning
+    location.reload();
+  }
+
+  // ---------- Refresh site files ----------
+  // Fetches every page file again past the browser's HTTP cache, empties Cache Storage and
+  // removes service workers, then reloads. The saved game, base image, settings and
+  // button layout live in IndexedDB and localStorage, which this does not touch.
+
+  async function refreshSiteFiles() {
+    if (started) {
+      setStatus('Stop the game first ("Stop and reload"), then refresh the site files.', true);
+      return;
+    }
+    if (baseLoading && !window.confirm('The base Wine image is still downloading, and reloading will restart it. Refresh anyway?')) return;
+    $('refresh-files').disabled = true;
+    setStatus('Refreshing the site files…');
+    try {
+      const urls = new Set([ENGINE_JS, ENGINE_WASM, 'coi-serviceworker.js', location.href.split('#')[0]]);
+      for (const el of document.querySelectorAll('script[src], link[rel="stylesheet"]')) {
+        urls.add(el.getAttribute('src') || el.getAttribute('href'));
+      }
+      const results = await Promise.allSettled([...urls].map((url) => fetch(url, { cache: 'reload' })));
+      const failed = results.filter((r) => r.status === 'rejected' || !r.value.ok).length;
+      log(`Fetched ${urls.size - failed} of ${urls.size} page files fresh.`, 'files');
+
+      let removed = 0;
+      if (window.caches) {
+        for (const key of await caches.keys()) { if (await caches.delete(key)) removed++; }
+      }
+      const workers = (await navigator.serviceWorker?.getRegistrations?.()) || [];
+      for (const worker of workers) await worker.unregister();
+      log(`Removed ${removed} cache(s) and ${workers.length} service worker(s).`, 'files');
+      setStatus(failed ? `Reloading (${failed} file(s) could not be refreshed)…` : 'Reloading with fresh files…');
+      storeLog();
+      started = false;
+      location.reload();
+    } catch (error) {
+      $('refresh-files').disabled = false;
+      setStatus(`Could not refresh the site files: ${error.message || error}`, true);
+    }
+  }
+
+  // ---------- Setup ----------
+
+  function init() {
+    setupLogButtons();
+    $('zip').value = '';
+    $('folder').value = '';
+    if (!('webkitdirectory' in $('folder'))) $('folder-label').textContent = 'This browser cannot pick folders. Use a .zip.';
+    $('clear-save').addEventListener('click', clearSavedGame);
+    $('install-cancel').addEventListener('click', () => installAbort?.abort());
+    $('install-report').addEventListener('click', () => {
+      downloadText('anytouhou-install-report.json', JSON.stringify(lastReport, null, 2));
+    });
+    try {
+      lastReport = JSON.parse(localStorage.getItem(REPORT_KEY));
+      const notice = sessionStorage.getItem(NOTICE_KEY);
+      sessionStorage.removeItem(NOTICE_KEY);
+      if (notice) setStatus(notice);
+    } catch { /* storage blocked */ }
+    if (lastReport) {
+      $('install-report').disabled = false;
+      $('install-panel').hidden = false;
+      $('install-phase').textContent = 'Last install report';
+    }
+    startup = recover();
+    // Save the game's files when the page is hidden, which may be the last chance.
+    const saveNow = () => flushSaves(true).catch((error) => log(`Saving failed: ${error.message}`, 'storage'));
+    document.addEventListener('visibilitychange', () => { if (document.hidden) saveNow(); });
+    window.addEventListener('pagehide', saveNow);
+    // Default the overlay on for touch screens; a saved choice overrides this.
+    $('show-touch').checked = navigator.maxTouchPoints > 0;
+    loadSettings();
+    setupTouch();
+    // On a first visit the service worker reloads the page straight away, which would
+    // cut this download short. Launch starts it later if it did not start here.
+    if (window.crossOriginIsolated) startBaseImage();
+    else showBase(0, 'Setting up the page. It reloads once on the first visit.');
+    $('base-reload').addEventListener('click', () => startBaseImage(true));
+    $('refresh-files').addEventListener('click', refreshSiteFiles);
+    $('custom').addEventListener('change', selectProgram);
+    $('show-touch').addEventListener('change', showOverlay);
+
+    $('setup').addEventListener('submit', launch);
+    $('setup').addEventListener('change', saveSettings);
+    $('stop').addEventListener('click', stop);
+    if (RECORDING) {
+      $('jit-save').hidden = false;
+      $('jit-save').onclick = saveJitCache;
+    }
+    offerStoredJitCache();
+    logStorageReport();
+    if (RECORDING) {
+      // A new run records new blocks, so the button goes back to saving them.
+      $('run-exe').addEventListener('click', () => {
+        $('jit-save').textContent = 'Save Wine-only JIT cache';
+        $('jit-save').onclick = saveJitCache;
+        jitRecStart();
+      });
+    }
+    $('run-exe').addEventListener('click', runProgram);
+    if (AUTOPILOT) {
+      $('run-exe').addEventListener('click', () => { autopilotStop = false; runAutopilot(); });
+      $('stop').addEventListener('click', () => { autopilotStop = true; });
+    }
+    startMemoryReporter();
+
+    // iPad Safari: the file dialog must be opened directly from a tap.
+    $('pick-zip').addEventListener('click', () => $('zip').click());
+    $('zip').addEventListener('change', (e) => onZip(e.target.files[0]));
+    $('folder').addEventListener('change', (e) => onFolder(e.target.files));
+
+    const drop = $('drop');
+    drop.addEventListener('dragover', (e) => { e.preventDefault(); drop.classList.add('over'); });
+    drop.addEventListener('dragleave', () => drop.classList.remove('over'));
+    drop.addEventListener('drop', (e) => {
+      e.preventDefault();
+      drop.classList.remove('over');
+      log(`Dropped: ${Array.from(e.dataTransfer.files, (f) => f.name).join(', ')}`, 'files');
+      if (!started) onZip(e.dataTransfer.files[0]);
+    });
+    // A file dropped anywhere else should not navigate away from the page.
+    for (const type of ['dragover', 'drop']) {
+      window.addEventListener(type, (e) => e.preventDefault());
+    }
+
+    $('fullscreen').addEventListener('click', () => setExpanded(true));
+    $('exit-expand').addEventListener('click', () => setExpanded(false));
+
+    window.addEventListener('beforeunload', (e) => {
+      if (started) e.preventDefault();
+    });
+  }
+
+  startLogging();
+  init();
+})();
