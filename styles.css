@@ -302,3 +302,6 @@ footer { padding: 20px 0; color: var(--muted); font-size: 13px; }
 #install-detail { overflow-wrap: anywhere; }
 #install-steps { display: flex; flex-wrap: wrap; gap: 4px 20px; margin: 8px 0; padding-left: 18px; font-size: 13px; color: var(--muted); }
 #install-steps li.active { color: var(--text, #fff); font-weight: 700; }
+
+/* ?autopilot=1: the game plays itself and the picture stays hidden. */
+html.blind #canvas, html.blind #boxedwine-webgl-canvas-0 { opacity: 0; }

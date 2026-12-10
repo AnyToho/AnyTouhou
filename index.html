@@ -6,16 +6,17 @@
   <script>window.coi = { coepCredentialless: () => true }</script>
   <script src="coi-serviceworker.js"></script>
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <title>Danmaku Dock · Touhou web launcher</title>
-  <link rel="stylesheet" href="styles.css?v=20261205a">
+  <title>TEST · Danmaku Dock</title>
+  <link rel="stylesheet" href="styles.css?v=20261209x">
   <!-- Order matters. app.js injects boxedwine.js when you press Launch. -->
-  <script src="fsfs.js?v=20261205a" defer></script>
-  <script src="boxedwine-shell.js?v=20261205a" defer></script>
-  <script src="archive.js?v=20261205a" defer></script>
-  <script src="games.js?v=20261205a" defer></script>
-  <script src="storage.js?v=20261205a" defer></script>
-  <script src="installer.js?v=20261205a" defer></script>
-  <script src="app.js?v=20261205a" defer></script>
+  <script src="anytouhou-perfprobe.js?v=2"></script>
+  <script src="fsfs.js?v=20261209x" defer></script>
+  <script src="boxedwine-shell.js?v=20261209x" defer></script>
+  <script src="archive.js?v=20261209x" defer></script>
+  <script src="games.js?v=20261209x" defer></script>
+  <script src="storage.js?v=20261209x" defer></script>
+  <script src="installer.js?v=20261209x" defer></script>
+  <script src="app.js?v=20261210c" defer></script>
 </head>
 <body>
   <header>
@@ -65,6 +66,7 @@
       <div class="actions">
         <button id="launch" type="submit" class="primary">Launch</button>
         <button id="stop" type="button" disabled>Stop and reload</button>
+        <button id="jit-save" type="button" hidden>Save Wine-only JIT cache</button>
       </div>
     </form>
 

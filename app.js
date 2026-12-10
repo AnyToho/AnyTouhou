@@ -1,12 +1,92 @@
 'use strict';
 
+// Some engine builds keep their memory in a private variable. Remember it when the engine's
+// WebAssembly module is created so the memory reporter can still see how big it is.
+(() => {
+  const keep = (result) => {
+    try {
+      const instance = result && (result.instance || result);
+      const memory = instance && instance.exports && instance.exports.memory;
+      if (memory instanceof WebAssembly.Memory) window.__dockEngineMemory = memory;
+    } catch { /* not the engine */ }
+    return result;
+  };
+  for (const name of ['instantiate', 'instantiateStreaming']) {
+    const original = WebAssembly[name];
+    if (typeof original !== 'function') continue;
+    WebAssembly[name] = function (...args) { return original.apply(this, args).then(keep); };
+  }
+})();
+
 // Launcher for the Boxedwine 26R2 multiThreadedJit web build (Direct3D 9 and below through WebGL).
 // Needs archive.js, games.js, storage.js and installer.js to be loaded first.
 // Wrapped in a function because boxedwine-shell.js defines many globals (select, files, execute…).
 (() => {
   // Engine files sit next to index.html. Paths are relative, so project pages work too.
-  const ENGINE_JS = 'boxedwine.js';
-  const ENGINE_WASM = 'boxedwine.wasm';
+  // Test switches, all optional, set in the page address (for example ?engine=jit&glthread=0):
+  //   engine=jit (default) | multiThreadedJit | multiThreaded | release | jitLegacy | jitLegacyNoTail | releaseLegacy   which engine build to run.
+  //                   jitLegacy is picked automatically in browsers without the newer exception format (Safari before 18.4).
+  //   glthread=0      draw Direct3D on the main thread instead of the engine's GL thread
+  //   autopilot=1     hide the picture and play by itself (menus, then shooting and moving about) for autominutes=N minutes (default 4) after autowait=N seconds (default 45); for recording the JIT cache without watching
+  //   record=1        record the JIT cache; a button then saves a Wine-only copy (see saveJitCache)
+  //   lazy=1          keep the game's big files (music and so on) in browser storage and read them when the game asks, not in memory (see createLazyFiles); lazybgm=1 means the same
+  //   lazycache=N     with lazy: MB of recently read blocks kept in memory (default 16)
+  //   lazymin=N       with lazy: only files of at least N KB are lazy (default 4096)
+  //   glstats=1       count WebGL calls, frame copies and emulated instructions per frame; "[gl]" lines every 5 s (see installGlStats)
+  //   reg=sound       test switch: overlay reg-sound.zip = the near-empty registry Wine builds itself + the MMDeviceEnumerator class, so sound works
+  //   reg=minimal     test switch: hide the base image's registry so Wine builds a near-empty one (the state before build j; no sound)
+  //   d3d8wrap=off     start without the Direct3D 8 wrapper (merge is the default since build 20261210c)
+  //   d3d8wrap=log|drop|skip2|skip3|merge|merge0|merge2d   put a Direct3D 8 wrapper in front of the emulator's d3d8.dll (a test switch; the game's own files stay untouched).
+  //                   log: count draws, runs of draws with identical state and what breaks them, "[d3d8wrap]" lines every 5 s, plus a one-frame trace;
+  //                   drop: also make every draw call return at once, to show what the frame costs without drawing;
+  //                   skip2/skip3: draw only every 2nd/3rd frame (draws, Clear and Present are dropped in between; state calls still run);
+  //                   merge: join consecutive same-state draws into one triangle list: DrawPrimitiveUP sprites, and DrawPrimitive from small
+  //                   vertex buffers with WORLD/TEXTURE0 baked into the vertices (TH06's bullets); a changing texture factor is moved into
+  //                   per-vertex colour when that is exact (see d3d8wrap.c); merge0: without moving the factor into vertices; merge2d: without the 3D part
+  //   skipFrameFPS=N  the engine's own frame-skip option (0 to 50)
+  //   audioFreq=22050 sound mix rate in Hz (the shell accepts 11025 or 22050)
+  //   cpu=p2|p3       report an older Pentium II or III instead of the default CPU
+  //   wasmModuleBroker=0   turn off the engine's JIT module broker
+  //   safe-memory=true     the engine's slower, safer memory mode
+  //   disableWasmJitForWrittenCode=true   do not JIT code a program writes itself
+  // The log also gets a "[memory]" line whenever the memory use changes by 8 MB or more (see startMemoryReporter).
+  const PAGE_PARAMS = new URLSearchParams(location.search);
+  const ENGINE_VARIANTS = ['multiThreadedJit', 'multiThreaded', 'jit', 'release', 'jitLegacy', 'jitLegacyNoTail', 'releaseLegacy'];
+  const LEGACY_VARIANTS = ['jitLegacy', 'jitLegacyNoTail', 'releaseLegacy']; // made with the older exception format
+  // Which WebAssembly exception format this browser understands. These are two tiny modules that
+  // only validate where the format is known: one returns an exnref value (Chrome/Edge 137+, Firefox
+  // 131+, Safari 18.4+), the other uses the older try block (Chrome 95+, Firefox 100+, Safari 15.2+).
+  const wasmValid = (bytes) => { try { return WebAssembly.validate(new Uint8Array(bytes)); } catch (error) { return false; } };
+  const HEAD = [0, 97, 115, 109, 1, 0, 0, 0];
+  const SUPPORTS_NEW_EH = wasmValid([...HEAD, 1, 5, 1, 96, 0, 1, 105]);
+  const SUPPORTS_OLD_EH = wasmValid([...HEAD, 1, 4, 1, 96, 0, 0, 3, 2, 1, 0, 10, 7, 1, 5, 0, 6, 64, 11, 11]);
+  // Browsers without the newer format get the single-thread JIT build made with the older one.
+  // Safari/WebKit before 18.4 (every iPhone and iPad browser too) accepts wasm tail calls but runs them wrongly (the first JIT block crashes Wine), so they never get the tail-call build.
+  const IS_WEBKIT_ENGINE = /AppleWebKit/.test(navigator.userAgent) && !/Chrome\/|Chromium\/|Edg\/|OPR\/|Android/.test(navigator.userAgent);
+  const SUPPORTS_TAIL_CALLS = wasmValid([...HEAD, 1, 4, 1, 96, 0, 0, 3, 2, 1, 0, 10, 6, 1, 4, 0, 0x12, 0, 11]); // return_call
+  let VARIANT = ENGINE_VARIANTS.includes(PAGE_PARAMS.get('engine')) ? PAGE_PARAMS.get('engine') : 'jit';
+  if (!SUPPORTS_NEW_EH && !LEGACY_VARIANTS.includes(VARIANT)) VARIANT = (SUPPORTS_TAIL_CALLS && !IS_WEBKIT_ENGINE) ? 'jitLegacy' : 'jitLegacyNoTail'; // old Safari/WebKit or no tail calls: the build without them
+  // Flat file names, so every file can be uploaded without folders.
+  const IS_TOUCH_APPLE = /iPad|iPhone|iPod|Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1; // iPads report as Macintosh
+  const RECORDING = PAGE_PARAMS.get('record') === '1'; // test switch: record the JIT cache
+  const REG_MINIMAL = PAGE_PARAMS.get('reg') === 'minimal'; // test switch: hide the base image's registry, as before build j
+  // Wine starts from reg-sound.zip, the near-empty registry plus the sound device class.
+  // The base image's full registry makes Wine start differently and Safari kills the tab
+  // on the iPad. reg=full is the test switch for the old behaviour.
+  const REG_SOUND = !REG_MINIMAL && PAGE_PARAMS.get('reg') !== 'full';
+  const AUTOPILOT = PAGE_PARAMS.get('autopilot') === '1'; // test switch: hide the picture and play by itself
+  const D3D8WRAP = (() => { // Direct3D 8 wrapper in front of the emulator's d3d8.dll: merge is the default; d3d8wrap=off starts without it
+    const value = PAGE_PARAMS.get('d3d8wrap');
+    if (['off', 'none', '0'].includes(value)) return '';
+    return ['log', 'drop', 'skip2', 'skip3', 'merge', 'merge0', 'merge2d'].includes(value) ? value : 'merge';
+  })();
+  const D3D8WRAP_ZIP = D3D8WRAP ? `d3d8wrap-${D3D8WRAP}.zip` : ''; // overlay: C:/webgl/d3d8.dll (the wrapper), d3d8_real.dll (the original) and C:/d3d8wrap.cfg
+  if (AUTOPILOT) document.documentElement.classList.add('blind');
+  const ENGINE_BASE = { multiThreadedJit: 'boxedwine', jitLegacy: 'boxedwine-jit-legacy', jitLegacyNoTail: 'boxedwine-jit-legacy-notail', releaseLegacy: 'boxedwine-release-legacy' }[VARIANT] || `boxedwine-${VARIANT}`;
+  const ENGINE_JS = `${ENGINE_BASE}.js`;
+  // Each engine build gets its own JIT cache file; the page asks for that one first (see the fetch hook).
+  const JIT_CACHE_FILE = `wasm-jit-modules-${VARIANT}.zip`;
+  const ENGINE_WASM = `${ENGINE_BASE}.wasm`;
   const SHELL_JS = 'boxedwine-shell.js'; // loaded by index.html
   const ROOT_ZIP = 'boxedwine.zip';      // name the engine sees
   const ROOT_ZIP_URL = 'https://huggingface.co/datasets/AnyToho/boxedwine-base/resolve/main/TinyCore15Wine11.0-web-ja.zip';
@@ -29,7 +109,8 @@
   const SAVE_EVERY_MS = 3000;
   const LOG_KEY = 'danmaku-dock-log';
   const LOG_MAX = 20000;        // lines kept for Copy and Download
-  const LOG_SHOWN = 3000;       // lines shown on screen
+  const LOG_HEAD = 4000;        // the first lines are never trimmed, so the start of a run survives
+  const LOG_SHOWN = 600;        // lines shown on screen (a big textarea re-laid-out several times a second costs frames while the game runs)
 
   const SETTINGS_KEY = 'danmaku-dock-settings';
   const SAVED_FIELDS = ['resolution', 'sound', 'japanese', 'custom', 'show-touch'];
@@ -53,6 +134,419 @@
   let running = false;    // true once a program has been started
   let baseImage = null;   // Promise<Uint8Array> for boxedwine.zip
 
+  // ---------- JIT cache read on demand ----------
+  // The engine's own loader unpacks every block of wasm-jit-modules.zip at start-up (and, in the
+  // single-thread builds, compiles every one of them at once). For 18,720 blocks that is 130 MB of
+  // raw bytes plus the compiled copies, and it kills an iPad tab before the game starts. While the
+  // game runs the engine only asks for a block by name (Module.wasmJitCache.get(key)) when it is
+  // about to translate that code. So the page unpacks the cache once into browser storage (disk),
+  // answers the engine's own request for the zip with "not found", and gives the engine a Map that
+  // reads a block from storage at the moment it is asked for. ?jitcache=eager keeps the engine's
+  // loader, ?jitcache=off uses no cache, ?jitcache=reload unpacks the zip again.
+  const LAZY_JIT_DB = 'anytouhou-jit-cache';
+  const LAZY_JIT_PACK = 4 * 1048576;      // blocks are stored in packs of about this size
+  const LAZY_JIT_WINDOW = 96 * 1024;      // a read from storage brings this much (about 14 blocks)
+  // Every block the engine takes from the cache becomes its own wasm module. The engine's normal
+  // translation merges about 15 blocks into one module (21,000 blocks in ~1,450 modules), so serving
+  // all 18,720 blocks on its own made an iPad tab die with ~9,500 modules, at the game menu. Only
+  // the largest blocks, the ones that cost most to translate, are served; ?jitmax=N sets how many.
+  const LAZY_JIT_MAX = PAGE_PARAMS.get('jitmax') === 'all' ? Infinity : (Number(PAGE_PARAMS.get('jitmax')) > 0 ? Math.floor(Number(PAGE_PARAMS.get('jitmax'))) : 2000);
+  const LAZY_JIT_FORMAT = 2;              // stored index layout; a different number means unpack again
+  const LAZY_JIT_BATCH = 48;              // blocks inflated at the same time while unpacking
+  const LAZY_JIT_VARIANTS = ['jit', 'jitLegacy', 'jitLegacyNoTail']; // single-thread builds; the others register blocks natively
+  const JIT_NAME = /^(v\d+-[0-9a-f]+-[0-9a-f]+)\.wasm$/;
+  const lazyJit = {
+    mode: ['eager', 'off', 'reload', 'flat'].includes(PAGE_PARAMS.get('jitcache')) ? PAGE_PARAMS.get('jitcache') : 'lazy',
+    block: false, // true: the engine's own request for the zip gets "not found"
+    grouped: '', // name of the merged cache the engine loads itself, when there is one
+    ready: false, blocks: 0, served: 0, reads: 0, windowHits: 0, bytes: 0, ms: 0, failures: 0, consecutive: 0, pauseUntil: 0, timer: null, shown: '',
+  };
+  if (lazyJit.mode === 'off') lazyJit.block = true;
+  const lazyMapSize = Object.getOwnPropertyDescriptor(Map.prototype, 'size').get;
+
+  // Reads a piece of a stored Blob at once (the same trick the lazy game files use).
+  function jitSyncRead(blob, start, end) {
+    const url = URL.createObjectURL(blob.slice(start, end));
+    try {
+      const request = new XMLHttpRequest();
+      request.open('GET', url, false);
+      request.overrideMimeType('text/plain; charset=x-user-defined'); // one character per byte
+      request.send();
+      const text = request.responseText;
+      if (text.length !== end - start) throw new Error(`short read (${text.length} of ${end - start})`);
+      const out = new Uint8Array(text.length);
+      for (let i = 0; i < text.length; i++) out[i] = text.charCodeAt(i) & 255;
+      return out;
+    } finally {
+      URL.revokeObjectURL(url);
+    }
+  }
+
+  // Looks like the engine's Map, but a block that is not in memory is read from storage on get().
+  class LazyJitMap extends Map {
+    constructor(index, packs) {
+      super();
+      this.packs = []; // the stored packs; a read never spans two of them
+      let start = 0;
+      for (const blob of packs) { this.packs.push({ start, end: start + blob.size, blob }); start += blob.size; }
+      this.pending = new Map(); // key -> [offset, length] of blocks that are only in storage
+      this.windows = [];        // the last few pieces read from storage, newest first
+      // The blocks with the most operations come first; only the first LAZY_JIT_MAX are served.
+      const ranked = index.slice().sort((a, b) => (b[3] - a[3]) || (b[2] - a[2]));
+      for (const [key, offset, length] of ranked.slice(0, LAZY_JIT_MAX)) this.pending.set(key, [offset, length]);
+    }
+
+    get size() { return lazyMapSize.call(this) + this.pending.size; }
+
+    has(key) { return super.has(key) || this.pending.has(key); }
+
+    // A stored read costs about the same for 100 bytes as for 50 KB, and blocks of one function sit
+    // next to each other (the store is sorted by address), so each read brings a window of neighbours.
+    read(offset, length) {
+      for (let i = 0; i < this.windows.length; i++) {
+        const w = this.windows[i];
+        if (offset >= w.start && offset + length <= w.start + w.bytes.length) {
+          if (i) { this.windows.splice(i, 1); this.windows.unshift(w); }
+          lazyJit.windowHits++;
+          return w.bytes.slice(offset - w.start, offset - w.start + length);
+        }
+      }
+      const pack = this.packs.find((p) => offset >= p.start && offset + length <= p.end);
+      if (!pack) throw new Error(`block at ${offset} is outside the stored packs`);
+      if (length >= LAZY_JIT_WINDOW) return jitSyncRead(pack.blob, offset - pack.start, offset - pack.start + length);
+      const start = Math.max(pack.start, offset - LAZY_JIT_WINDOW / 4);
+      const end = Math.min(pack.end, Math.max(offset + length, start + LAZY_JIT_WINDOW));
+      const bytes = jitSyncRead(pack.blob, start - pack.start, end - pack.start);
+      this.windows.unshift({ start, bytes });
+      if (this.windows.length > 4) this.windows.pop();
+      return bytes.slice(offset - start, offset - start + length);
+    }
+
+    get(key) {
+      const own = super.get(key);
+      if (own !== undefined) return own;
+      const where = this.pending.get(key);
+      const started = performance.now();
+      if (!where || started < lazyJit.pauseUntil) return undefined;
+      try {
+        const bytes = this.read(where[0], where[1]);
+        lazyJit.reads++;
+        lazyJit.bytes += bytes.length;
+        lazyJit.ms += performance.now() - started;
+        lazyJit.consecutive = 0;
+        return bytes;
+      } catch (error) {
+        // A browser can refuse stored reads for a moment when very many come with no pause at all
+        // (the cleanup of finished requests waits for the page's next turn). The engine translates
+        // that code itself, and storage is left alone for a short while before the next try.
+        lazyJit.failures++;
+        lazyJit.consecutive++;
+        lazyJit.pauseUntil = started + Math.min(250 * lazyJit.consecutive, 5000);
+        if (lazyJit.failures <= 3) log(`JIT cache: could not read block ${key} from storage: ${error.message || error}`, 'jit');
+        return undefined;
+      }
+    }
+
+    // Blocks the engine translated itself are not kept: it only stores them for a later export,
+    // and keeping about 140 MB of them in memory is what made recording heavy.
+    set(key) { this.pending.delete(key); return this; }
+
+    delete(key) { const was = this.pending.delete(key); return super.delete(key) || was; }
+
+    clear() { super.clear(); } // the stored blocks stay; the shell clears the Map once at start-up
+  }
+
+  function installLazyJitMap(map) {
+    let current = map;
+    Object.defineProperty(Module, 'wasmJitCache', {
+      configurable: true,
+      enumerable: true,
+      get: () => current,
+      set: (value) => {
+        if (value !== map && value instanceof Map) for (const [k, v] of value) map.set(k, v);
+        current = map; // the shell makes a fresh Map at start-up; the stored blocks must stay in use
+      },
+    });
+    lazyJit.timer = setInterval(() => {
+      const text = `${lazyJit.reads} of ${lazyJit.served} served blocks used (${lazyJit.windowHits} from the last storage read, ${(lazyJit.bytes / 1048576).toFixed(1)} MB, ${Math.round(lazyJit.ms)} ms waiting in total, ${lazyJit.failures} failures)`;
+      if (text !== lazyJit.shown) { lazyJit.shown = text; log(`JIT cache on demand: ${text}`, 'jit'); }
+    }, 15000);
+  }
+
+  function lazyJitDb() {
+    return new Promise((resolve, reject) => {
+      const request = indexedDB.open(LAZY_JIT_DB, 1);
+      request.onupgradeneeded = () => { request.result.createObjectStore('packs'); request.result.createObjectStore('meta'); };
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+  }
+
+  // One transaction; resolves when it has committed. fn(stores) may return a request to read.
+  function lazyJitTx(db, names, mode, fn) {
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(names, mode);
+      let request;
+      tx.oncomplete = () => resolve(request ? request.result : undefined);
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error || new Error('storage write was aborted'));
+      request = fn(...names.map((name) => tx.objectStore(name)));
+    });
+  }
+
+  function readZipDirectory(bytes) {
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    let end = -1;
+    for (let i = bytes.length - 22; i >= Math.max(0, bytes.length - 65557); i--) {
+      if (view.getUint32(i, true) === 0x06054b50) { end = i; break; }
+    }
+    if (end < 0) throw new Error('This is not a complete zip file.');
+    const count = view.getUint16(end + 10, true);
+    let at = view.getUint32(end + 16, true);
+    const decoder = new TextDecoder();
+    const list = [];
+    for (let n = 0; n < count; n++) {
+      if (view.getUint32(at, true) !== 0x02014b50) throw new Error('The zip file directory is damaged.');
+      const nameLength = view.getUint16(at + 28, true);
+      const local = view.getUint32(at + 42, true);
+      const entry = {
+        method: view.getUint16(at + 10, true),
+        packed: view.getUint32(at + 20, true),
+        size: view.getUint32(at + 24, true),
+        name: decoder.decode(bytes.subarray(at + 46, at + 46 + nameLength)),
+        start: 0,
+      };
+      entry.start = local + 30 + view.getUint16(local + 26, true) + view.getUint16(local + 28, true);
+      list.push(entry);
+      at += 46 + nameLength + view.getUint16(at + 30, true) + view.getUint16(at + 32, true);
+    }
+    return list;
+  }
+
+  async function inflateEntry(bytes, entry) {
+    const packed = bytes.subarray(entry.start, entry.start + entry.packed);
+    if (entry.method === 0) return packed.slice();
+    if (entry.method !== 8) throw new Error(`${entry.name}: unsupported zip method ${entry.method}`);
+    const stream = new Blob([packed]).stream().pipeThrough(new DecompressionStream('deflate-raw'));
+    return new Uint8Array(await new Response(stream).arrayBuffer());
+  }
+
+  // Which cache file is there, and what identifies this version of it.
+  async function findJitCacheFile() {
+    for (const name of [JIT_CACHE_FILE, 'wasm-jit-modules.zip']) {
+      const url = new URL(name, location.href); // a URL object, so the fetch hook leaves it alone
+      try {
+        const head = await fetch(url, { method: 'HEAD', cache: 'no-cache' });
+        if (!head.ok) continue;
+        const stamp = ['content-length', 'etag', 'last-modified'].map((h) => head.headers.get(h) || '').join('|');
+        return { url, name, stamp };
+      } catch (error) {
+        log(`JIT cache: could not check ${name}: ${error.message || error}`, 'jit');
+      }
+    }
+    return null;
+  }
+
+  async function lazyJitLoadStored(db, file) {
+    const info = await lazyJitTx(db, ['meta'], 'readonly', (meta) => meta.get('info'));
+    if (!info || info.complete !== true || info.format !== LAZY_JIT_FORMAT || info.stamp !== file.stamp || info.variant !== VARIANT) return null;
+    const packs = await lazyJitTx(db, ['packs'], 'readonly', (store) => store.getAll());
+    if (packs.length !== info.packs || packs.reduce((sum, blob) => sum + blob.size, 0) !== info.bytes) return null;
+    const text = await lazyJitTx(db, ['meta'], 'readonly', (meta) => meta.get('index'));
+    return { packs, index: JSON.parse(text), info };
+  }
+
+  async function lazyJitImport(db, file) {
+    setStatus(`Unpacking the JIT cache into browser storage (one time, ${file.name})…`);
+    const started = performance.now();
+    const response = await fetch(file.url, { cache: 'no-cache' });
+    if (!response.ok) throw new Error(`${file.name}: HTTP ${response.status}`);
+    const zip = new Uint8Array(await response.arrayBuffer());
+    log(`JIT cache: downloaded ${file.name}, ${(zip.length / 1048576).toFixed(1)} MB`, 'jit');
+    const everything = readZipDirectory(zip);
+    const list = everything.filter((entry) => JIT_NAME.test(entry.name) && entry.size > 0);
+    if (!list.length) throw new Error('The zip has no JIT blocks in it.');
+    const operations = new Map(); // key -> number of operations in the block
+    const manifestEntry = everything.find((entry) => entry.name === 'boxedwine-jit-manifest.json');
+    if (manifestEntry) {
+      try {
+        const text = new TextDecoder().decode(await inflateEntry(zip, manifestEntry));
+        for (const row of JSON.parse(text).entries || []) operations.set(row.key, row.opCount || 0);
+      } catch (error) {
+        log(`JIT cache: could not read the block list (${error.message || error}); blocks will be chosen by size`, 'jit');
+      }
+    }
+    await lazyJitTx(db, ['packs', 'meta'], 'readwrite', (packs, meta) => { packs.clear(); return meta.clear(); });
+    const index = [];
+    let parts = [];
+    let partBytes = 0;
+    let offset = 0;
+    let packCount = 0;
+    const flush = async () => {
+      if (!parts.length) return;
+      const blob = new Blob(parts);
+      parts = [];
+      partBytes = 0;
+      const number = packCount++;
+      await lazyJitTx(db, ['packs'], 'readwrite', (packs) => packs.put(blob, number));
+    };
+    let shown = -1;
+    for (let at = 0; at < list.length; at += LAZY_JIT_BATCH) {
+      const batch = list.slice(at, at + LAZY_JIT_BATCH);
+      const done = await Promise.all(batch.map((entry) => inflateEntry(zip, entry)));
+      for (let i = 0; i < batch.length; i++) {
+        if (done[i].length !== batch[i].size) throw new Error(`${batch[i].name} unpacked to the wrong size`);
+        const key = batch[i].name.replace(JIT_NAME, '$1');
+        index.push([key, offset, done[i].length, operations.get(key) ?? Math.round(done[i].length / 40)]);
+        offset += done[i].length;
+        partBytes += done[i].length;
+        parts.push(done[i]);
+      }
+      if (partBytes >= LAZY_JIT_PACK) await flush();
+      const percent = Math.floor(((at + batch.length) / list.length) * 100);
+      if (percent >= shown + 10) { shown = percent; setStatus(`Unpacking the JIT cache into browser storage: ${percent}%`); }
+    }
+    await flush();
+    await lazyJitTx(db, ['meta'], 'readwrite', (meta) => { meta.put(JSON.stringify(index), 'index'); return meta.put({ complete: true, format: LAZY_JIT_FORMAT, stamp: file.stamp, variant: VARIANT, packs: packCount, bytes: offset, blocks: index.length, savedAt: new Date().toISOString() }, 'info'); });
+    log(`JIT cache: unpacked ${index.length} blocks (${(offset / 1048576).toFixed(1)} MB) into ${packCount} stored packs in ${Math.round(performance.now() - started)} ms`, 'jit');
+    return lazyJitLoadStored(db, file);
+  }
+
+  // Runs before the engine is loaded. After it, the engine's own request for the zip gets "not found".
+  // The registry saved in the browser can end up broken (a registry of about 20 KB instead of 1.8 MB,
+  // without the sound device classes: err:ole ... not registered, err:dsound ... 80040154, no sound).
+  // Removing the saved copies is not enough: when Wine saves a .reg file, the engine also writes the
+  // file's name into /root-w11/boxedwine.zip.deleted, the list of files of the base image that are
+  // hidden. With the saved copy gone and the name still on that list, Wine finds no registry at all and
+  // builds a nearly empty one. So the three names are taken off the list as well, and Wine starts from
+  // the complete registry of the base image. The registry presets are applied on every run anyway.
+  const SAVED_REGISTRY_FILES = ['system.reg', 'user.reg', 'userdef.reg'].map((f) => `${WINE_ROOT}/home/username/.wine/${f}`);
+  const HIDDEN_LIST_KEY = `${WINE_ROOT}/boxedwine.zip.deleted`;
+  async function discardSavedRegistry() {
+    if (!window.indexedDB) return;
+    try {
+      let neverSaved = false;
+      const db = await new Promise((resolve, reject) => {
+        const request = indexedDB.open(WINE_ROOT);
+        request.onupgradeneeded = () => { neverSaved = true; request.transaction.abort(); }; // nothing saved yet: do not create an empty database
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => (neverSaved ? resolve(null) : reject(request.error || new Error('not available')));
+        request.onblocked = () => reject(new Error('blocked'));
+      });
+      if (!db) { log(`Wine registry: nothing saved yet, Wine starts from ${REG_SOUND ? 'reg-sound.zip (near-empty registry + sound device class)' : REG_MINIMAL ? 'a near-empty registry it builds itself' : 'the registry of the base image'}`, 'jit'); return; }
+      try {
+        if (!db.objectStoreNames.contains('FILE_DATA')) return;
+        const removed = await new Promise((resolve, reject) => {
+          const tx = db.transaction('FILE_DATA', 'readwrite');
+          const store = tx.objectStore('FILE_DATA');
+          const found = [];
+          for (const key of SAVED_REGISTRY_FILES) {
+            const get = store.get(key);
+            get.onsuccess = () => {
+              if (get.result === undefined) return;
+              const size = get.result.contents ? (get.result.contents.length || get.result.contents.byteLength || 0) : 0;
+              found.push(`${key.split('/').pop()} ${Math.round(size / 1024)} KB`);
+              store.delete(key);
+            };
+          }
+          // Wine writes the hidden-files list next to the zip that held the file: boxedwine.zip.deleted, or reg-sound.zip.deleted with reg=sound
+          for (const listKey of [HIDDEN_LIST_KEY, `${WINE_ROOT}/reg-sound.zip.deleted`]) {
+          if (REG_MINIMAL && listKey !== HIDDEN_LIST_KEY) continue;
+          const hiddenGet = store.get(listKey);
+          hiddenGet.onsuccess = () => {
+            const entry = hiddenGet.result;
+            if (REG_MINIMAL) {
+              // test switch: hide the base image's registry again (the state before build j), so Wine builds a near-empty one
+              const lines = entry && entry.contents ? new TextDecoder().decode(entry.contents).split('\n').filter((line) => line.trim()) : [];
+              const want = ['system.reg', 'user.reg', 'userdef.reg'].map((f) => `/home/username/.wine/${f}`).filter((path) => !lines.includes(path));
+              if (!want.length) { found.push('base registry already hidden'); return; }
+              store.put({ timestamp: new Date(), mode: entry?.mode ?? 33188, ...(entry || {}), contents: new TextEncoder().encode([...lines, ...want].join('\n') + '\n') }, listKey);
+              found.push(`${want.length} base registry names hidden (reg=minimal test)`);
+              return;
+            }
+            if (!entry || !entry.contents) return;
+            const lines = new TextDecoder().decode(entry.contents).split('\n');
+            const kept = lines.filter((line) => !/\/\.wine\/(system|user|userdef)\.reg\s*$/.test(line));
+            if (kept.length === lines.length) return;
+            found.push(`${lines.length - kept.length} names taken off the hidden-files list`);
+            if (kept.some((line) => line.trim())) store.put({ ...entry, contents: new TextEncoder().encode(kept.join('\n')), timestamp: new Date() }, listKey);
+            else store.delete(listKey);
+          };
+          }
+          tx.oncomplete = () => resolve(found);
+          tx.onerror = () => reject(tx.error);
+          tx.onabort = () => reject(tx.error || new Error('aborted'));
+        });
+        log(REG_MINIMAL
+          ? `Wine registry: ${removed.join(', ')}; Wine builds a near-empty registry (reg=minimal test: no sound)`
+          : REG_SOUND
+          ? `Wine registry: ${removed.length ? removed.join(', ') : 'no saved copies'}; Wine starts from reg-sound.zip (near-empty registry + sound device class)`
+          : removed.length
+          ? `Wine registry: ${removed.join(', ')}; Wine starts from the complete registry of the base image`
+          : 'Wine registry: no saved copies, Wine starts from the registry of the base image', 'jit');
+      } finally {
+        db.close();
+      }
+    } catch (error) {
+      log(`Wine registry: could not remove the saved copies (${error && error.message || error}); sound may be missing`, 'jit');
+    }
+  }
+
+  async function prepareLazyJit() {
+    if (lazyJit.mode === 'eager' || lazyJit.mode === 'off' || RECORDING || !LAZY_JIT_VARIANTS.includes(VARIANT)) {
+      log(`JIT cache: ${lazyJit.mode === 'off' ? 'switched off' : RECORDING ? 'recording, nothing is replayed' : lazyJit.mode === 'eager' || !LAZY_JIT_VARIANTS.includes(VARIANT) ? 'the engine loads it itself' : ''}`, 'jit');
+      return;
+    }
+    // A merged ("grouped") cache is the engine's own format: a few hundred modules instead of one per
+    // block. When wasm-jit-grouped-<engine>.zip is there the engine loads it itself.
+    if (lazyJit.mode !== 'flat' && lazyJit.mode !== 'reload') {
+      try {
+        // ?jitbig=1: the larger merged cache (extra Wine blocks recorded with the d3d8 wrapper), if the file is there
+        let name = `wasm-jit-grouped-${VARIANT}.zip`;
+        let head = null;
+        if (PAGE_PARAMS.get('jitbig') === '1') {
+          const bigName = `wasm-jit-grouped-big-${VARIANT}.zip`;
+          const bigHead = await fetch(new URL(bigName, location.href), { method: 'HEAD', cache: 'no-cache' });
+          if (bigHead.ok) { name = bigName; head = bigHead; } else log(`JIT cache: ${bigName} is not on the server, using the normal merged cache`, 'jit');
+        }
+        if (!head) head = await fetch(new URL(name, location.href), { method: 'HEAD', cache: 'no-cache' });
+        if (head.ok) {
+          lazyJit.grouped = name;
+          log(`JIT cache: ${name} (${((Number(head.headers.get('content-length')) || 0) / 1048576).toFixed(1)} MB, merged modules) is loaded by the engine itself; ?jitcache=flat uses the one-block-per-module cache instead`, 'jit');
+          return;
+        }
+      } catch (error) {
+        log(`JIT cache: could not check for a merged cache: ${error.message || error}`, 'jit');
+      }
+    }
+    let db = null;
+    try {
+      if (typeof DecompressionStream !== 'function') throw new Error('this browser cannot unpack zip data');
+      if (!(typeof XMLHttpRequest === 'function' && (() => { try { const t = jitSyncRead(new Blob([new Uint8Array([1, 2, 3, 4])]), 1, 3); return t.length === 2 && t[0] === 2 && t[1] === 3; } catch { return false; } })())) {
+        throw new Error('this browser cannot read stored data on demand');
+      }
+      const file = await findJitCacheFile();
+      if (!file) { log('JIT cache: no cache file next to the page, the game translates code itself', 'jit'); return; }
+      lazyJit.block = true; // from here on the engine must never load the zip itself
+      db = await lazyJitDb();
+      let stored = lazyJit.mode === 'reload' ? null : await lazyJitLoadStored(db, file);
+      if (stored) log(`JIT cache: ${stored.index.length} blocks already unpacked in browser storage (${file.name})`, 'jit');
+      else stored = await lazyJitImport(db, file);
+      if (!stored) throw new Error('the stored cache did not pass its check after unpacking');
+      lazyJit.blocks = stored.index.length;
+      const map = new LazyJitMap(stored.index, stored.packs);
+      installLazyJitMap(map);
+      lazyJit.ready = true;
+      lazyJit.served = map.pending.size;
+      const servedBytes = [...map.pending.values()].reduce((sum, where) => sum + where[1], 0);
+      log(`JIT cache: ${map.pending.size} of ${lazyJit.blocks} blocks (the largest ones, ${(servedBytes / 1048576).toFixed(1)} MB) are read from browser storage when the engine asks for them (nothing is loaded up front; ?jitmax=N changes the number, ?jitmax=all serves every block)`, 'jit');
+    } catch (error) {
+      log(`JIT cache: could not prepare it (${error.message || error}). The game runs without the cache.`, 'error');
+    } finally {
+      try { db?.close(); } catch { /* ignore */ }
+    }
+  }
+
   // ---------- Log ----------
   // Collects everything this page can observe. Set up first so later code is covered.
 
@@ -70,6 +564,173 @@
     return String(value);
   }
 
+
+  // ?glstats=1 (test switch): counts the WebGL calls the emulated Direct3D layer makes and the copy of
+  // every finished frame to the visible canvas (the engine does that with a 2D drawImage), and logs a
+  // summary every 5 seconds as "[gl]" lines. Together with the engine's own "[MIPS]" line this gives
+  // the number of emulated instructions per frame. Counting adds a little work of its own, so frame
+  // rates are a bit lower with it switched on; compare runs that both have it on.
+  const GLSTATS = PAGE_PARAMS.get('glstats') === '1';
+  const glStatsMips = { raw: 0, avg: 0 };
+  let glStatsLastPresentRate = 0;
+  const GL_CATEGORIES = ['draw', 'clear', 'program', 'uniform', 'state', 'buffer', 'bufferData', 'texUpload', 'texState', 'fbo', 'read', 'compile', 'sync', 'query', 'other'];
+  function glCategory(name) {
+    if (/^(draw|multiDraw)/.test(name)) return 'draw';
+    if (/^clear(Buffer|$)/.test(name)) return 'clear';
+    if (name === 'useProgram') return 'program';
+    if (/^uniform/.test(name)) return 'uniform';
+    if (/^(compileShader|linkProgram|shaderSource|createShader|createProgram|attachShader|detachShader|deleteShader|deleteProgram|bindAttribLocation|transformFeedbackVaryings|validateProgram)$/.test(name)) return 'compile';
+    if (/^(bufferData|bufferSubData|copyBufferSubData)$/.test(name)) return 'bufferData';
+    if (/^(bindBuffer|vertexAttrib|enableVertexAttribArray|disableVertexAttribArray|createBuffer|deleteBuffer|bindVertexArray|createVertexArray|deleteVertexArray)/.test(name)) return 'buffer';
+    if (/^(texImage|texSubImage|compressedTex|copyTex|texStorage)/.test(name)) return 'texUpload';
+    if (/^(bindTexture|activeTexture|texParameter|generateMipmap|pixelStorei|bindSampler|samplerParameter|createTexture|deleteTexture|createSampler)/.test(name)) return 'texState';
+    if (/^(bindFramebuffer|framebuffer|bindRenderbuffer|renderbuffer|blitFramebuffer|drawBuffers|readBuffer|invalidate|createFramebuffer|deleteFramebuffer|createRenderbuffer|deleteRenderbuffer)/.test(name)) return 'fbo';
+    if (/^(readPixels|getBufferSubData)$/.test(name)) return 'read';
+    if (/^(flush|finish|fenceSync|clientWaitSync|waitSync|deleteSync|getSyncParameter)$/.test(name)) return 'sync';
+    if (/^(get|is|check)/.test(name)) return 'query';
+    if (/^(enable|disable|blend|depth|cull|frontFace|viewport|scissor|stencil|colorMask|polygonOffset|lineWidth|clearColor|clearDepth|clearStencil|sampleCoverage|hint)/.test(name)) return 'state';
+    return 'other';
+  }
+
+  // ---------- ?jank=1: is the browser itself stalling? ----------
+  // Every 5 s one "[jank]" line: gaps between requestAnimationFrame callbacks (a stalled page or
+  // compositor shows up here), how late the engine's setTimeout callbacks run, and how long its
+  // "run me again" messages (setImmediate shim: window.postMessage) wait. Compare with the
+  // "[d3d8wrap] frame time" lines of the same 5 s window (51-100 ms frames).
+  function installJank() {
+    const mk = () => ({ n: 0, a: 0, b: 0, c: 0, max: 0 });
+    let raf = mk(), tmo = mk(), msg = mk();
+    const add = (o, v, t1, t2, t3) => { o.n++; if (v > t1) o.a++; if (v > t2) o.b++; if (v > t3) o.c++; if (v > o.max) o.max = v; };
+    let last = 0;
+    const tick = (ts) => { if (last) add(raf, ts - last, 25, 50, 100); last = ts; requestAnimationFrame(tick); };
+    requestAnimationFrame(tick);
+    const origSetTimeout = window.setTimeout.bind(window);
+    window.setTimeout = function (fn, delay, ...rest) {
+      if (typeof fn !== 'function') return origSetTimeout(fn, delay, ...rest);
+      const t0 = performance.now(), want = Number(delay) || 0;
+      return origSetTimeout(function (...a) { add(tmo, Math.max(0, performance.now() - t0 - want), 10, 30, 60); return fn.apply(this, a); }, delay, ...rest);
+    };
+    const origPost = window.postMessage.bind(window);
+    const pending = [];
+    window.postMessage = function (data, ...rest) {
+      if (data === 'setimmediate') pending.push(performance.now());
+      return origPost(data, ...rest);
+    };
+    window.addEventListener('message', (e) => {
+      if (e.data === 'setimmediate' && pending.length) add(msg, performance.now() - pending.shift(), 10, 25, 50);
+    }, true);
+    setInterval(() => {
+      const f = (o, n1, n2, n3) => `n=${o.n} >${n1}ms=${o.a} >${n2}ms=${o.b} >${n3}ms=${o.c} max=${o.max.toFixed(0)}ms`;
+      log(`[jank] 5 s: rAF gaps ${f(raf, 25, 50, 100)} | setTimeout late ${f(tmo, 10, 30, 60)} | message wait ${f(msg, 10, 25, 50)}`, 'jank');
+      raf = mk(); tmo = mk(); msg = mk();
+    }, 5000);
+    log('Jank monitor on (?jank=1): [jank] lines every 5 s', 'jank');
+  }
+
+  function installGlStats() {
+    const fresh = () => ({
+      n: Object.fromEntries(GL_CATEGORIES.map((c) => [c, 0])),
+      ms: Object.fromEntries(GL_CATEGORIES.map((c) => [c, 0])),
+      bytesBuffer: 0, bytesTexture: 0, programSwitches: 0, colorClears: 0, flushes: 0,
+      presents: 0, presentMs: 0, presentMax: 0, maxMs: 0, maxName: '', since: performance.now(),
+    });
+    let w = fresh();
+    let lastProgram = null;
+    const sizeOf = (args) => {
+      for (let i = args.length - 1; i >= 0; i--) {
+        const a = args[i];
+        if (a && typeof a === 'object' && typeof a.byteLength === 'number') return a.byteLength;
+        if (a && typeof a === 'object' && typeof a.width === 'number' && typeof a.height === 'number') return a.width * a.height * 4;
+      }
+      return typeof args[1] === 'number' ? args[1] : 0;
+    };
+    let wrappedCount = 0;
+    for (const Context of [globalThis.WebGLRenderingContext, globalThis.WebGL2RenderingContext]) {
+      if (!Context) continue;
+      for (const name of Object.getOwnPropertyNames(Context.prototype)) {
+        const descriptor = Object.getOwnPropertyDescriptor(Context.prototype, name);
+        if (!descriptor || typeof descriptor.value !== 'function' || descriptor.value.__glstats) continue;
+        const original = descriptor.value;
+        const category = glCategory(name);
+        const wrapper = function () {
+          const t0 = performance.now();
+          const result = original.apply(this, arguments);
+          const dt = performance.now() - t0;
+          w.n[category]++;
+          w.ms[category] += dt;
+          if (dt > w.maxMs) { w.maxMs = dt; w.maxName = name; }
+          if (category === 'bufferData') w.bytesBuffer += sizeOf(arguments);
+          else if (category === 'texUpload') w.bytesTexture += sizeOf(arguments);
+          else if (name === 'useProgram') { if (arguments[0] !== lastProgram) { lastProgram = arguments[0]; w.programSwitches++; } }
+          else if (name === 'clear' && (arguments[0] & 16384)) w.colorClears++;
+          else if (name === 'flush') w.flushes++;
+          return result;
+        };
+        wrapper.__glstats = true;
+        Object.defineProperty(Context.prototype, name, { ...descriptor, value: wrapper });
+        wrappedCount++;
+      }
+    }
+    // The frame copy: the engine draws the WebGL canvas onto the visible 2D canvas once per frame.
+    const drawImage = CanvasRenderingContext2D.prototype.drawImage;
+    CanvasRenderingContext2D.prototype.drawImage = function (image) {
+      if (!(image instanceof HTMLCanvasElement || (globalThis.OffscreenCanvas && image instanceof OffscreenCanvas))) return drawImage.apply(this, arguments);
+      const t0 = performance.now();
+      const result = drawImage.apply(this, arguments);
+      const dt = performance.now() - t0;
+      w.presents++;
+      w.presentMs += dt;
+      if (dt > w.presentMax) w.presentMax = dt;
+      return result;
+    };
+    // Clock resolution matters for the timings below, so say what it is.
+    const ticks = [];
+    for (let i = 0, last = performance.now(); ticks.length < 5 && i < 2e6; i++) {
+      const now = performance.now();
+      if (now !== last) { ticks.push(now - last); last = now; }
+    }
+    const resolution = ticks.length ? Math.min(...ticks) * 1000 : 0;
+    log(`GL statistics are on: ${wrappedCount} WebGL functions and the frame copy are counted. Clock steps of about ${resolution.toFixed(0)} µs, so the millisecond figures are rough.`, 'gl');
+
+    const fmt = (n, digits = 0) => n.toFixed(digits);
+    setInterval(() => {
+      const seconds = (performance.now() - w.since) / 1000;
+      const total = GL_CATEGORIES.reduce((sum, c) => sum + w.n[c], 0);
+      const frames = w.presents || w.flushes || w.colorClears; // frame copies first, else one flush per frame, else colour clears
+      if (!total && !frames) { w = fresh(); return; }
+      const rate = frames / seconds;
+      glStatsLastPresentRate = rate;
+      const per = (c) => (frames ? w.n[c] / frames : w.n[c]);
+      const glMs = GL_CATEGORIES.reduce((sum, c) => sum + w.ms[c], 0);
+      const slow = GL_CATEGORIES.filter((c) => frames && w.ms[c] / frames >= 0.3).map((c) => `${c} ${fmt(w.ms[c] / frames, 1)}`).join(', ');
+      log(`GL ${fmt(seconds, 1)} s: ${fmt(rate, 1)} frames/s (counted by ${w.presents ? 'frame copies' : w.flushes ? 'flushes' : 'colour clears'}; frame copies ${w.presents}, flushes ${w.flushes}, colour clears ${w.colorClears}); per frame: `
+        + `draws ${fmt(per('draw'), 1)}, program switches ${fmt(frames ? w.programSwitches / frames : 0, 1)}, uniforms ${fmt(per('uniform'))}, `
+        + `state ${fmt(per('state'))}, buffer binds ${fmt(per('buffer'))}, buffer uploads ${fmt(per('bufferData'), 1)} (${fmt(frames ? w.bytesBuffer / frames / 1024 : 0, 1)} KB), `
+        + `texture uploads ${fmt(per('texUpload'), 2)} (${fmt(frames ? w.bytesTexture / frames / 1024 : 0, 1)} KB), texture state ${fmt(per('texState'))}, `
+        + `framebuffer ${fmt(per('fbo'), 1)}, clears ${fmt(per('clear'), 1)}, readbacks ${fmt(per('read'), 2)}, queries ${fmt(per('query'), 1)}, syncs ${fmt(per('sync'), 1)}, `
+        + `shader work ${w.n.compile} calls in this window`, 'gl');
+      log(`GL time per frame (rough): all WebGL calls ${fmt(frames ? glMs / frames : glMs, 1)} ms${slow ? ` (${slow} ms)` : ''}, frame copy ${fmt(frames ? w.presentMs / frames : 0, 1)} ms `
+        + `(slowest ${fmt(w.presentMax, 1)} ms); slowest single call ${fmt(w.maxMs, 1)} ms (${w.maxName || 'none'}); one whole frame takes ${fmt(rate ? 1000 / rate : 0, 1)} ms`, 'gl');
+      w = fresh();
+    }, 5000);
+  }
+  // Called for every "[MIPS]" line the engine prints (every 10 s): turns speed and frame rate into
+  // emulated instructions per frame.
+  function glStatsMipsLine(text) {
+    const raw = /raw=(\d+)/.exec(text);
+    const avg = /avg=(\d+)/.exec(text);
+    if (!raw || !avg) return;
+    glStatsMips.raw = Number(raw[1]);
+    glStatsMips.avg = Number(avg[1]);
+    if (glStatsLastPresentRate > 0) {
+      log(`GL cost: engine speed ${glStatsMips.raw} MIPS now (average ${glStatsMips.avg}) at ${glStatsLastPresentRate.toFixed(1)} frames/s = about `
+        + `${(glStatsMips.raw / glStatsLastPresentRate).toFixed(1)} million emulated instructions per frame (60 frames/s would leave about ${(glStatsMips.raw / 60).toFixed(1)} million)`, 'gl');
+    }
+  }
+
+  const repeats = new Map();
+  let skippedRepeats = 0;
+
   function log(message, category = 'app') {
     const now = new Date();
     const two = (n) => String(n).padStart(2, '0');
@@ -77,14 +738,36 @@
       + String(now.getMilliseconds()).padStart(3, '0');
     let text = describe(message);
     if (text.length > 4000) text = `${text.slice(0, 4000)} …(line shortened)`;
+    if (category === 'console.log' && text.startsWith('[WASM JIT batching]')) noteJitLine(text);
+    if (GLSTATS && category === 'engine' && text.includes('[MIPS]')) glStatsMipsLine(text);
+    // A crashing program can print the same dump thousands of times and push the start of the
+    // run out of the log. Identical engine lines (and register dumps) stop being logged after a
+    // few copies.
+    // [d3d8wrap] report lines repeat with the same values on purpose (a few per 5 s), so they are always kept.
+    if ((category === 'engine' || category === 'engine-err' || category === 'console.error') && !text.includes('[d3d8wrap]')) {
+      const key = /^[0-9A-F]{8} EAX=/.test(text) ? 'register dump' : text;
+      const count = (repeats.get(key) || 0) + 1;
+      repeats.set(key, count);
+      if (repeats.size > 5000) repeats.clear();
+      if (count > (key === 'register dump' ? 3 : 5)) {
+        skippedRepeats++;
+        if (skippedRepeats === 1 || skippedRepeats % 5000 === 0) {
+          entries.push(`${stamp} [app] Repeated engine lines are being left out (${skippedRepeats} so far). The first copies are above.`);
+        }
+        return;
+      }
+    }
     const line = `${stamp} [${category}] ${text}`;
     entries.push(line);
-    // Trimmed in batches: removing one old line at a time is slow.
-    if (entries.length > LOG_MAX + 2000) entries.splice(0, entries.length - LOG_MAX);
+    // Trimmed in batches: removing one old line at a time is slow. The first LOG_HEAD lines stay.
+    if (entries.length > LOG_MAX + 2000) {
+      const drop = entries.length - LOG_MAX;
+      entries.splice(LOG_HEAD, drop, `──────── ${drop} older lines left out here ────────`);
+    }
     unshown = true;
     // Updates are batched: the engine can print thousands of lines quickly.
-    flushTimer ||= setTimeout(flushLog, 200);
-    storeTimer ||= setTimeout(storeLog, 2000);
+    flushTimer ||= setTimeout(flushLog, 1000);
+    storeTimer ||= setTimeout(storeLog, 5000);
   }
 
   function flushLog() {
@@ -92,17 +775,168 @@
     flushTimer = null;
     const view = $('log-view');
     if (!view || !unshown) return;
+    const panel = view.closest('details');
+    if (panel && !panel.open) return; // closed panel: nothing to draw; it is filled when the panel is opened
     const atBottom = view.scrollHeight - view.scrollTop - view.clientHeight < 30;
     unshown = false;
     view.value = entries.slice(-LOG_SHOWN).join('\n');
     if (atBottom) view.scrollTop = view.scrollHeight;
+  }
+  // Opening the log panel fills it (flushLog skips the work while it is closed).
+  document.addEventListener('toggle', (e) => {
+    const view = $('log-view');
+    if (view && e.target && e.target.open && e.target.contains && e.target.contains(view)) flushLog();
+  }, true);
+
+  // ---- Memory reporter ----
+  // Safari gives a page no way to read its total memory use, so this adds up what can be
+  // measured: the emulator's own memory, the files kept in memory, and the JIT's generated code
+  // (taken from the engine's own "[WASM JIT batching]" lines). The real total is higher: the browser's
+  // own overhead and the machine code the browser makes from the JIT modules are not counted.
+  // Chrome can also measure the page directly, and those numbers are added when it does.
+  // A line is written when the total changes by 8 MB or more, and at least every 10 seconds.
+  // The log is saved every 2 seconds, so the last lines survive a tab that Safari kills.
+  const MB = (n) => `${(n / 1048576).toFixed(n < 10485760 ? 1 : 0)} MB`;
+  let jitMem = null;
+  let memPeak = 0;
+  let memLastTotal = -1e9;
+  let memLastAt = 0;
+  let memDisk = null;
+  let memDiskAt = 0;
+  let memChrome = null;
+  let memChromeAt = 0;
+  let memTimer = null;
+
+  function noteJitLine(text) {
+    const num = (key) => { const m = new RegExp(`${key}=(\\d+)`).exec(text); return m ? Number(m[1]) : 0; };
+    jitMem = {
+      blocks: num('compiledBlocks'), modules: num('browserModules'), live: num('live'),
+      raw: num('rawBytes'), merged: num('mergedBytes'),
+    };
+  }
+
+  // Sums the bytes of the files held in the emulator's in-memory file system, split into the
+  // game drive and everything else. Also finds the largest few files.
+  function fsUsage() {
+    const FS = window.FS;
+    if (!FS || !FS.root) return null;
+    let gameRoot = null;
+    try { gameRoot = FS.lookupPath(GAME_DRIVE).node; } catch { /* the game drive is not mounted yet */ }
+    const out = { game: 0, other: 0, files: 0, biggest: [] };
+    const seen = new Set();
+    const walk = (start, key, skip) => {
+      const stack = [start];
+      while (stack.length) {
+        const node = stack.pop();
+        if (!node || node === skip || seen.has(node)) continue;
+        seen.add(node);
+        if (node.mounted && node.mounted.root && node.mounted.root !== node) stack.push(node.mounted.root);
+        if (FS.isDir(node.mode)) {
+          const kids = node.contents;
+          if (kids) for (const name in kids) stack.push(kids[name]);
+        } else if (FS.isFile(node.mode)) {
+          const data = node.contents;
+          const size = data && typeof data.length === 'number' ? data.length : 0;
+          if (!size) continue;
+          out[key] += size;
+          out.files++;
+          if (out.biggest.length < 4 || size > out.biggest[out.biggest.length - 1].size) {
+            out.biggest.push({ size, node });
+            out.biggest.sort((a, b) => b.size - a.size);
+            if (out.biggest.length > 4) out.biggest.pop();
+          }
+        }
+      }
+    };
+    try {
+      if (gameRoot) walk(gameRoot, 'game', null);
+      walk(FS.root, 'other', gameRoot);
+    } catch { /* a file system that cannot be walked is left out */ }
+    out.biggest = out.biggest.map((b) => {
+      let name = '?';
+      try { name = FS.getPath(b.node); } catch { /* keep ? */ }
+      return { size: b.size, name: name.split('/').slice(-2).join('/') };
+    });
+    return out;
+  }
+
+  function memorySample(force) {
+    const now = Date.now();
+    const engine = typeof Module !== 'undefined' ? Module : null;
+    let heap = 0;
+    try {
+      // The engine exports HEAPU32 for sure; the other names depend on the build.
+      const view = engine && (engine.HEAPU32 || engine.HEAPU8 || engine.HEAP32);
+      heap = (view && view.buffer.byteLength) || (engine && engine.wasmMemory && engine.wasmMemory.buffer.byteLength)
+        || (window.__dockEngineMemory && window.__dockEngineMemory.buffer.byteLength) || 0;
+    } catch { /* no heap yet */ }
+    // The engine writes how much emulated RAM is really in use into the page title every 5 seconds
+    // (for example "BoxedWine 26R2 214MB"). The 512 MB heap above is only the space it reserved.
+    let guestRam = 0;
+    const sized = /(\d+)\s*(KB|MB|GB)\s*$/.exec(document.title || '');
+    if (sized) guestRam = Number(sized[1]) * ({ KB: 1024, MB: 1048576, GB: 1073741824 })[sized[2]];
+    const files = fsUsage();
+    const jitBytes = jitMem ? jitMem.merged : 0;
+    const jsHeap = performance.memory ? performance.memory.usedJSHeapSize : 0; // Chrome only
+    const lazy = Dock.installer && Dock.installer.lazy ? Dock.installer.lazy : null;
+    if (lazy) lazy.update();
+    const lazyBytes = lazy ? lazy.stats.residentBytes : 0;
+    const total = (guestRam || heap) + (files ? files.game + files.other : 0) + lazyBytes + jitBytes; // the JS heap already contains typed arrays such as the files, so it is shown but not added
+    memPeak = Math.max(memPeak, total);
+    if (now - memDiskAt > 10000 && navigator.storage && navigator.storage.estimate) {
+      memDiskAt = now;
+      navigator.storage.estimate().then((e) => { memDisk = e.usage || 0; }).catch(() => {});
+    }
+    if (now - memChromeAt > 60000 && window.crossOriginIsolated && performance.measureUserAgentSpecificMemory) {
+      memChromeAt = now;
+      performance.measureUserAgentSpecificMemory().then((r) => { memChrome = r; }).catch(() => {});
+    }
+    if (!force && Math.abs(total - memLastTotal) < 8 * 1048576 && now - memLastAt < 10000) return;
+    memLastTotal = total;
+    memLastAt = now;
+    const parts = [`added up ${MB(total)} (highest ${MB(memPeak)})`];
+    parts.push(guestRam
+      ? `emulated RAM in use ${MB(guestRam)} (reserved ${MB(heap)})`
+      : `emulator memory reserved ${engine ? MB(heap) : 'not started'}`);
+    if (files) {
+      parts.push(`game files ${MB(files.game)}`);
+      parts.push(`other files ${MB(files.other)}`);
+      const big = files.biggest.filter((b) => b.size >= 5 * 1048576).map((b) => `${b.name} ${MB(b.size)}`);
+      if (big.length) parts.push(`largest: ${big.join(', ')}`);
+    }
+    if (lazy) {
+      const st = lazy.stats;
+      parts.push(`lazy files: ${st.files} files, ${MB(st.totalBytes)} kept in storage, ${MB(lazyBytes)} cached`
+        + ` (${st.reads} reads, ${st.blocks} blocks fetched on demand in ${st.readMs.toFixed(0)} ms, slowest ${st.slowest.toFixed(0)} ms, ${st.ahead} read ahead, ${st.predicted} next files guessed, ${st.headHits} starts ready in time`
+        + `${st.failures ? `, ${st.failures} FAILED` : ''})`);
+    }
+    if (jitMem) parts.push(`JIT code ${MB(jitBytes)} in ${jitMem.live} groups (${jitMem.blocks} blocks)`);
+    if (jsHeap) parts.push(`JS heap ${MB(jsHeap)} (Chrome; includes the files above)`);
+    if (memChrome) {
+      const kinds = {};
+      for (const entry of memChrome.breakdown || []) {
+        const type = (entry.types && entry.types[0]) || 'other';
+        kinds[type] = (kinds[type] || 0) + entry.bytes;
+      }
+      const list = Object.entries(kinds).filter(([, v]) => v >= 5 * 1048576).map(([k, v]) => `${k} ${MB(v)}`);
+      parts.push(`browser-measured ${MB(memChrome.bytes)}${list.length ? ` (${list.join(', ')})` : ''}`);
+    }
+    if (memDisk !== null) parts.push(`stored on disk ${MB(memDisk)}`);
+    log(parts.join(' | '), 'memory');
+  }
+
+  function startMemoryReporter() {
+    log('Memory report: Safari cannot tell a page its total memory, so these numbers are added up from what is measurable. '
+      + 'The real total is higher (browser overhead and the machine code made from the JIT are not counted).', 'memory');
+    memorySample(true);
+    memTimer = setInterval(() => { try { memorySample(false); } catch (error) { /* a failed sample is skipped */ } }, 2000);
   }
 
   // The tail survives "Stop and reload" and most crashes (same tab only).
   function storeLog() {
     clearTimeout(storeTimer);
     storeTimer = null;
-    try { sessionStorage.setItem(LOG_KEY, entries.slice(-1500).join('\n')); } catch { /* full or blocked */ }
+    try { sessionStorage.setItem(LOG_KEY, entries.slice(-800).join('\n')); } catch { /* full or blocked */ }
   }
 
   const engineHooks = {};
@@ -137,13 +971,20 @@
     window.addEventListener('unhandledrejection', (e) => log(`Unhandled rejection: ${describe(e.reason)}`, 'error'));
     document.addEventListener('securitypolicyviolation', (e) => log(`Blocked: ${e.violatedDirective} ${e.blockedURI}`, 'security'));
 
+    if (GLSTATS) installGlStats();
+    if (PAGE_PARAMS.get('jank') === '1') installJank();
     // The engine's own output. boxedwine.js reads these when it loads.
     // boxedwine-shell.js has already run (both scripts are deferred, in that order),
     // and boxedwine.js, added later, reuses the same Module object.
     if (typeof Module === 'undefined') {
       log(`${SHELL_JS} has not set up Module, so engine output cannot be captured.`, 'error');
     } else {
-      Module.print = (...args) => log(args.join(' '), 'engine');
+      Module.print = (...args) => {
+        const line = args.join(' ');
+        log(line, 'engine');
+        if (line.includes('Showing Window')) setTimeout(switchSoundOn, 0);
+        if (line.startsWith('openAudio:')) soundOpened = true;
+      };
       Module.printErr = (...args) => log(args.join(' '), 'engine-err');
       const shellStatus = Module.setStatus;
       let last = '';
@@ -159,6 +1000,22 @@
 
     const originalFetch = window.fetch.bind(window);
     window.fetch = async (input, options) => {
+      const asked = String(input?.url || input);
+      if (typeof input === 'string' && /(^|\/)wasm-jit-modules\.zip(\?|$)/.test(asked) && lazyJit.block) {
+        log(`GET ${asked} → answered "not found" on purpose (${lazyJit.mode === 'off' ? 'the JIT cache is switched off' : 'the page reads cache blocks from storage on demand instead'})`, 'network');
+        return new Response(null, { status: 404, statusText: 'Not Found' });
+      }
+      if (typeof input === 'string' && /(^|\/)wasm-jit-modules\.zip(\?|$)/.test(asked)) {
+        const own = asked.replace('wasm-jit-modules.zip', lazyJit.grouped || JIT_CACHE_FILE);
+        log(`GET ${own} (this engine's own JIT cache)`, 'network');
+        try {
+          const response = await originalFetch(own, options);
+          log(`GET ${own} → HTTP ${response.status}, length ${response.headers.get('content-length') || 'unknown'}`, 'network');
+          if (response.ok) return response;
+        } catch (error) {
+          log(`GET ${own} failed: ${error.message}`, 'network');
+        }
+      }
       const label = `${options?.method || input?.method || 'GET'} ${input?.url || input}`;
       log(label, 'network');
       try {
@@ -173,6 +1030,7 @@
     try {
       new PerformanceObserver((list) => {
         for (const item of list.getEntries()) {
+          if (item.name.startsWith('blob:')) continue; // the JIT cache reads thousands of these
           log(`${item.initiatorType} ${item.name} (${Math.round(item.duration)} ms, ${item.transferSize ?? '?'} bytes transferred)`, 'resource');
         }
       }).observe({ type: 'resource', buffered: true });
@@ -213,7 +1071,7 @@
     }
     navigator.serviceWorker?.addEventListener('controllerchange', () => log('Service worker changed', 'page'));
 
-    log('Build 20261205a (Boxedwine 26R2, Wine 11 image)', 'env');
+    log('Build 20261210c (Boxedwine 26R2, Wine 11 image)', 'env');
     log(`Browser: ${navigator.userAgent}`, 'env');
     log(`URL${location.href}; screen ${innerWidth}x${innerHeight} @${devicePixelRatio}x; touch points ${navigator.maxTouchPoints}`, 'env');
     log(`crossOriginIsolated=${window.crossOriginIsolated}; SharedArrayBuffer=${typeof SharedArrayBuffer !== 'undefined'}; `
@@ -258,7 +1116,7 @@
 
   function lockSetup() {
     // These two can still be changed before pressing Run.
-    const stayEnabled = ['stop', 'custom', 'show-touch'];
+    const stayEnabled = ['stop', 'custom', 'show-touch', 'jit-save'];
     for (const el of $('setup').elements) el.disabled = !stayEnabled.includes(el.id);
     $('stop').disabled = false;
   }
@@ -490,6 +1348,9 @@
   // ---------- Starting Boxedwine ----------
 
   async function checkFiles() {
+    if (!SUPPORTS_NEW_EH && !SUPPORTS_OLD_EH) {
+      throw new Error('This browser is too old to run the engine. It needs WebAssembly exception handling: Safari 15.2 or newer, Chrome or Edge 95 or newer, or Firefox 100 or newer.');
+    }
     if (!window.crossOriginIsolated) {
       throw new Error('Cross-origin isolation is off. Use HTTPS or localhost, check that '
         + 'coi-serviceworker.js is next to index.html, avoid private browsing, and reload.');
@@ -501,6 +1362,14 @@
       const response = await fetch(path, { method: 'HEAD' });
       if (!response.ok) throw new Error(`Cannot load ${path} (HTTP ${response.status}). Names are case-sensitive.`);
     }
+    if (REG_SOUND) {
+      const response = await fetch('reg-sound.zip', { method: 'HEAD', cache: 'no-cache' }).catch(() => null);
+      if (!response?.ok) throw new Error('reg-sound.zip is missing next to index.html (add &reg=full to the address to start without it).');
+    }
+    if (D3D8WRAP_ZIP) {
+      const response = await fetch(D3D8WRAP_ZIP, { method: 'HEAD', cache: 'no-cache' }).catch(() => null);
+      if (!response?.ok) throw new Error(`d3d8wrap=${D3D8WRAP} needs ${D3D8WRAP_ZIP} next to index.html (not found). Upload it, or remove d3d8wrap from the address.`);
+    }
   }
 
   function configureShell(rootBytes) {
@@ -510,7 +1379,24 @@
       `resolution=${$('resolution').value}`,
       `sound=${$('sound').checked}`,
     ];
+    // Pass the test switches on to the shell. Only these names are forwarded, with plain values.
+    for (const key of ['skipFrameFPS', 'audioFreq']) {
+      const value = PAGE_PARAMS.get(key);
+      if (value && /^\d{1,6}$/.test(value)) query.push(`${key}=${value}`);
+    }
+    const CHOICES = { cpu: ['p2', 'p3'], wasmModuleBroker: ['0'], 'safe-memory': ['true'], disableWasmJitForWrittenCode: ['true'] };
+    for (const [key, allowed] of Object.entries(CHOICES)) {
+      const value = PAGE_PARAMS.get(key);
+      if (allowed.includes(value)) query.push(`${key}=${value}`);
+    }
+    if (RECORDING) query.push('jit-record=true');
+    // The overlay zip's files replace the same paths in the base image; the engine maps C:/webgl/d3d8.dll onto system32.
+    const overlays = [D3D8WRAP_ZIP, REG_SOUND ? 'reg-sound.zip' : ''].filter(Boolean);
+    if (overlays.length) query.push(`overlay=${overlays.join(';')}`);
+    // The shell reads em-env only in this quoted form: %22NAME:value%22
+    if (PAGE_PARAMS.get('glthread') === '0') query.push('em-env=%22BOXEDWINE_WEBGL_THREAD_CANVAS:0%22');
     Config.urlParams = query.join('&');
+    log(`Engine build: ${VARIANT} (new exception format ${SUPPORTS_NEW_EH ? 'supported' : 'not supported'}, older format ${SUPPORTS_OLD_EH ? 'supported' : 'not supported'}); shell parameters: ${query.join('&')}`, 'env');
 
     // Hand the loader the cached base image instead of letting it fetch one.
     const originalLoadFile = window.loadFile;
@@ -529,7 +1415,7 @@
       Config.persist_d_drive = false; // installer.js loads and saves this drive itself
     };
 
-    Module.locateFile = (name) => name;
+    Module.locateFile = (name) => (name === 'boxedwine.wasm' ? ENGINE_WASM : name);
     Module.mainScriptUrlOrBlob = new URL(ENGINE_JS, location.href).href; // used by worker threads
     Module.canvas.width = 640;
     Module.canvas.height = 480;
@@ -873,7 +1759,7 @@
     KeyZ: ['z', 90], KeyX: ['x', 88], KeyC: ['c', 67],
     ShiftLeft: ['Shift', 16, 1], Escape: ['Escape', 27],
   };
-  const MIN_HOLD_MS = 60; // a very quick tap must still be seen by the game
+  const MIN_HOLD_MS = 110; // a very quick tap must still be seen by the game (it reads the keyboard once per frame, and heavy frames take 50-100 ms)
 
   const holders = new Map(); // code -> Set of whatever is holding that key
   const downAt = new Map();  // codes the game currently sees as pressed
@@ -886,7 +1772,7 @@
       shiftKey: downAt.has('ShiftLeft'),
     });
     for (const name of ['keyCode', 'which']) Object.defineProperty(event, name, { get: () => keyCode });
-    log(`sent ${type} ${code}`, 'input');
+    if (!AUTOPILOT) log(`sent ${type} ${code}`, 'input');
     $('canvas').dispatchEvent(event); // bubbles on to document and window
   }
 
@@ -948,6 +1834,33 @@
       sendMouse('mouseup', x, y, 0);
       await pause(30);
     });
+  }
+
+  // ---------- Sound switch-on ----------
+
+  // In the browser, Boxedwine keeps sound off until the first mouse click reaches the
+  // game (so the browser lets audio start). Touch controls send keys, never a click, so a
+  // game played only with them stayed silent until a stray tap reached the picture.
+  // Once the window is up, send one middle-button release at the current pointer
+  // position: it switches sound on, and no game acts on a release it never saw pressed.
+  // The browser itself still needs a tap to start audio; Boxedwine listens for that.
+  let soundSwitchTries = 0;
+  let soundOpened = false;
+  function switchSoundOn() {
+    if (!$('sound').checked || soundOpened || soundSwitchTries >= 3) return;
+    const send = typeof Module !== 'undefined' && Module._boxedwineEmscriptenMouseButton;
+    if (typeof send !== 'function') return;
+    soundSwitchTries++;
+    try {
+      send(0, 2, 0, 0, 1); // up, middle button, at the current pointer position
+      log(`Sound switched on for the game (try ${soundSwitchTries})`, 'app');
+    } catch (error) {
+      log(`Could not switch sound on: ${describe(error)}`, 'app');
+    }
+  }
+  // Also on the next taps, in case the window was not ready the first time.
+  for (const type of ['pointerdown', 'keydown']) {
+    window.addEventListener(type, () => { if (soundSwitchTries && !soundOpened) setTimeout(switchSoundOn, 0); }, true);
   }
 
   // ---------- Touch overlay ----------
@@ -1412,6 +2325,8 @@
       setStatus('Waiting for the base Wine image…');
       const rootBytes = await baseImage;
       engineTouched = true;
+      await prepareLazyJit();
+      if (lazyJit.mode !== 'off') await discardSavedRegistry();
       configureShell(rootBytes);
       baseImage = null; // the engine has its own reference now
       setStatus('Loading Boxedwine…');
@@ -1423,8 +2338,17 @@
 
       setStatus('Loading the game into the emulator…');
       const root = `${Config.d_drive}/${GAME_DIR}`;
+      const wantLazy = PAGE_PARAMS.get('lazy') === '1' || PAGE_PARAMS.get('lazybgm') === '1' || (PAGE_PARAMS.get('lazy') !== '0' && IS_TOUCH_APPLE); // lazy is on by default on iPad/iPhone; ?lazy=0 turns it off
+      const lazy = wantLazy
+        ? {
+          minSize: (Number(PAGE_PARAMS.get('lazymin')) || 4096) * 1024,
+          cacheBytes: (Number(PAGE_PARAMS.get('lazycache')) || 16) * 1048576,
+          log: (text) => log(text, 'memory'),
+        }
+        : null;
+      if (lazy) log('Lazy files are on: big game files stay in browser storage and are read when the game asks for them.', 'memory');
       const report = await Dock.installer.loadIntoDrive({
-        library, manifest, FS: window.FS, root, onProgress: createProgressView(),
+        library, manifest, FS: window.FS, root, onProgress: createProgressView(), lazy,
       });
       journal.clear(); // loading finished, so there is nothing to report next time
       log(`Game loaded and checked in the emulator drive (${JSON.stringify(report.phaseMs)} ms).`, 'install');
@@ -1471,6 +2395,459 @@
       log(`Could not make an ASCII-named copy: ${error.message || error}. Using the original name.`, 'error');
       return path;
     }
+  }
+
+  // ---------- JIT cache recording ----------
+  // With ?record=1 the engine keeps every block it translates. This saves them as a zip, minus
+  // the blocks that came from the game's own program files, so the zip holds only Wine and
+  // Linux code and is safe to publish. Put the result next to the page as wasm-jit-modules.zip.
+  function peRange(bytes) {
+    // [ImageBase, ImageBase + SizeOfImage) of a 32-bit Windows program, or null.
+    if (bytes.length < 0x100) return null;
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    if (view.getUint16(0, true) !== 0x5a4d) return null;
+    const pe = view.getUint32(0x3c, true);
+    if (pe + 0x60 > bytes.length || view.getUint32(pe, true) !== 0x00004550) return null;
+    const optional = pe + 24;
+    if (view.getUint16(optional, true) !== 0x10b) return null; // 32-bit programs only
+    const base = view.getUint32(optional + 28, true);
+    const size = view.getUint32(optional + 56, true);
+    return size ? { base, end: base + size } : null;
+  }
+
+  function gameProgramRanges(exePath) {
+    const folder = exePath.slice(0, exePath.lastIndexOf('/') + 1);
+    const names = window.FS.readdir(`${Config.d_drive}${folder}`).filter((n) => /\.(exe|dll)$/i.test(n));
+    const ranges = [];
+    for (const name of names) {
+      try {
+        const range = peRange(window.FS.readFile(`${Config.d_drive}${folder}${name}`));
+        if (range) ranges.push({ name, ...range });
+      } catch (error) { /* a file that cannot be read cannot have been run */ }
+    }
+    return ranges;
+  }
+
+  const hex8 = (n) => (n >>> 0).toString(16).padStart(8, '0');
+
+  // Writes a zip without holding a second full copy in memory: each file is compressed on its own,
+  // and finished pieces are moved into a Blob every few MB (the browser may keep a big Blob on disk).
+  // A phone tab that already holds the whole emulator could not afford the old all-at-once zip.
+  const CRC_TABLE = (() => {
+    const t = new Uint32Array(256);
+    for (let n = 0; n < 256; n++) {
+      let c = n;
+      for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+      t[n] = c >>> 0;
+    }
+    return t;
+  })();
+  function crc32(bytes) {
+    let c = 0xffffffff;
+    for (let i = 0; i < bytes.length; i++) c = CRC_TABLE[(c ^ bytes[i]) & 255] ^ (c >>> 8);
+    return (c ^ 0xffffffff) >>> 0;
+  }
+  async function deflateRaw(bytes) {
+    const stream = new Blob([bytes]).stream().pipeThrough(new CompressionStream('deflate-raw'));
+    return new Uint8Array(await new Response(stream).arrayBuffer());
+  }
+  async function zipLowMemory(items, onProgress) {
+    const canDeflate = typeof CompressionStream === 'function';
+    const encoder = new TextEncoder();
+    let blob = new Blob([]);
+    let parts = [];
+    let partBytes = 0;
+    let offset = 0;
+    const central = [];
+    let rawTotal = 0;
+    for (let i = 0; i < items.length; i++) {
+      const data = items[i].data instanceof Uint8Array ? items[i].data : new Uint8Array(items[i].data);
+      const name = encoder.encode(items[i].name);
+      const crc = crc32(data);
+      let body = data;
+      let method = 0;
+      if (canDeflate && data.length > 64) {
+        const packed = await deflateRaw(data);
+        if (packed.length < data.length) { body = packed; method = 8; }
+      }
+      const head = new Uint8Array(30 + name.length);
+      const hv = new DataView(head.buffer);
+      hv.setUint32(0, 0x04034b50, true); hv.setUint16(4, 20, true); hv.setUint16(6, 0x0800, true);
+      hv.setUint16(8, method, true); hv.setUint32(14, crc, true);
+      hv.setUint32(18, body.length, true); hv.setUint32(22, data.length, true);
+      hv.setUint16(26, name.length, true); head.set(name, 30);
+      const entry = new Uint8Array(46 + name.length);
+      const ev = new DataView(entry.buffer);
+      ev.setUint32(0, 0x02014b50, true); ev.setUint16(4, 20, true); ev.setUint16(6, 20, true); ev.setUint16(8, 0x0800, true);
+      ev.setUint16(10, method, true); ev.setUint32(16, crc, true);
+      ev.setUint32(20, body.length, true); ev.setUint32(24, data.length, true);
+      ev.setUint16(28, name.length, true); ev.setUint32(42, offset, true); entry.set(name, 46);
+      central.push(entry);
+      parts.push(head, body);
+      partBytes += head.length + body.length;
+      offset += head.length + body.length;
+      rawTotal += data.length;
+      if (partBytes > 8 * 1048576) { blob = new Blob([blob, ...parts]); parts = []; partBytes = 0; }
+      if (i % 500 === 0) { onProgress?.(i, items.length); await pause(0); }
+    }
+    let centralSize = 0;
+    for (const e of central) centralSize += e.length;
+    const end = new Uint8Array(22);
+    const dv = new DataView(end.buffer);
+    dv.setUint32(0, 0x06054b50, true); dv.setUint16(8, items.length, true); dv.setUint16(10, items.length, true);
+    dv.setUint32(12, centralSize, true); dv.setUint32(16, offset, true);
+    blob = new Blob([blob, ...parts, ...central, end], { type: 'application/zip' });
+    return { blob, rawTotal };
+  }
+  function saveFile(blob, name) {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+  }
+  // Writes the log to storage now, so a tab that is killed during a heavy step still shows how far it got.
+  const checkpoint = async (text) => { log(text, 'jit'); flushLog(); storeLog(); await pause(60); };
+
+  // ---------- Recorded JIT cache kept on disk between "Save" and "Download" ----------
+  // Saving happens in two page loads. While the emulator runs, the recorded blocks are moved into
+  // IndexedDB in small batches (disk, a few MB in memory at a time). Then the page reloads, which
+  // frees everything the emulator held, and the zip is built from IndexedDB on the fresh page.
+  const JIT_DB = 'anytouhou-jit-recording';
+  function jitDb() {
+    return new Promise((resolve, reject) => {
+      const request = indexedDB.open(JIT_DB, 1);
+      request.onupgradeneeded = () => { request.result.createObjectStore('blocks'); request.result.createObjectStore('meta'); };
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+  }
+  const jitTx = (db, stores, mode, fn) => new Promise((resolve, reject) => {
+    const tx = db.transaction(stores, mode);
+    let result;
+    tx.oncomplete = () => resolve(result);
+    tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error || new Error('storage write was aborted'));
+    result = fn(tx);
+  });
+  const reqValue = (request) => new Promise((resolve, reject) => { request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error); });
+
+  async function readJitMeta() {
+    try {
+      const db = await jitDb();
+      const tx = db.transaction('meta', 'readonly');
+      const meta = await reqValue(tx.objectStore('meta').get('info'));
+      db.close();
+      return meta || null;
+    } catch { return null; }
+  }
+
+  // Builds the zip from the stored blocks, a batch at a time, and downloads it.
+  async function downloadStoredJitCache() {
+    const button = $('jit-save');
+    button.disabled = true;
+    try {
+      const meta = await readJitMeta();
+      if (!meta || !meta.complete) throw new Error('No finished recording is stored.');
+      const db = await jitDb();
+      const encoder = new TextEncoder();
+      const canDeflate = typeof CompressionStream === 'function';
+      let blob = new Blob([]);
+      let parts = [];
+      let partBytes = 0;
+      let offset = 0;
+      let count = 0;
+      let rawTotal = 0;
+      const central = [];
+      let lastKey = null;
+      for (;;) {
+        // One short read transaction per batch; compressing happens outside it.
+        const batch = await new Promise((resolve, reject) => {
+          const out = [];
+          const tx = db.transaction('blocks', 'readonly');
+          const range = lastKey === null ? null : IDBKeyRange.lowerBound(lastKey, true);
+          const request = tx.objectStore('blocks').openCursor(range);
+          request.onsuccess = () => {
+            const cursor = request.result;
+            if (!cursor || out.length >= 5) { resolve(out); return; }
+            out.push([cursor.key, cursor.value]);
+            cursor.continue();
+          };
+          request.onerror = () => reject(request.error);
+        });
+        if (!batch.length) break;
+        // Each stored record is a pack (names, sizes, one Blob) or, from older builds, one block.
+        const entries = [];
+        for (const [key, value] of batch) {
+          lastKey = key;
+          if (value && value.names) {
+            const all = new Uint8Array(await value.data.arrayBuffer());
+            let at = 0;
+            value.names.forEach((name, k) => { entries.push([name, all.subarray(at, at + value.sizes[k])]); at += value.sizes[k]; });
+          } else {
+            entries.push([key, value instanceof Blob ? new Uint8Array(await value.arrayBuffer()) : value instanceof Uint8Array ? value : new Uint8Array(value)]);
+          }
+        }
+        for (const [key, data] of entries) {
+          const name = encoder.encode(key);
+          const crc = crc32(data);
+          let body = data;
+          let method = 0;
+          if (canDeflate && data.length > 64) {
+            const packed = await deflateRaw(data);
+            if (packed.length < data.length) { body = packed; method = 8; }
+          }
+          const head = new Uint8Array(30 + name.length);
+          const hv = new DataView(head.buffer);
+          hv.setUint32(0, 0x04034b50, true); hv.setUint16(4, 20, true); hv.setUint16(6, 0x0800, true);
+          hv.setUint16(8, method, true); hv.setUint32(14, crc, true);
+          hv.setUint32(18, body.length, true); hv.setUint32(22, data.length, true);
+          hv.setUint16(26, name.length, true); head.set(name, 30);
+          const entry = new Uint8Array(46 + name.length);
+          const ev = new DataView(entry.buffer);
+          ev.setUint32(0, 0x02014b50, true); ev.setUint16(4, 20, true); ev.setUint16(6, 20, true); ev.setUint16(8, 0x0800, true);
+          ev.setUint16(10, method, true); ev.setUint32(16, crc, true);
+          ev.setUint32(20, body.length, true); ev.setUint32(24, data.length, true);
+          ev.setUint16(28, name.length, true); ev.setUint32(42, offset, true); entry.set(name, 46);
+          central.push(entry);
+          parts.push(head, body);
+          partBytes += head.length + body.length;
+          offset += head.length + body.length;
+          rawTotal += data.length;
+          count++;
+          if (partBytes > 8 * 1048576) { blob = new Blob([blob, ...parts]); parts = []; partBytes = 0; }
+        }
+        setStatus(`Building the JIT cache zip: ${count} of ${meta.count} files…`);
+        await pause(0);
+      }
+      db.close();
+      let centralSize = 0;
+      for (const e of central) centralSize += e.length;
+      const end = new Uint8Array(22);
+      const dv = new DataView(end.buffer);
+      dv.setUint32(0, 0x06054b50, true); dv.setUint16(8, count, true); dv.setUint16(10, count, true);
+      dv.setUint32(12, centralSize, true); dv.setUint32(16, offset, true);
+      blob = new Blob([blob, ...parts, ...central, end], { type: 'application/zip' });
+      log(`JIT cache zip built from storage: ${count} files, ${(blob.size / 1e6).toFixed(1)} MB (${(rawTotal / 1e6).toFixed(0)} MB before compression).`, 'jit');
+      if (count !== meta.count) log(`Warning: ${meta.count} files were stored but ${count} were read back.`, 'error');
+      saveFile(blob, meta.file);
+      setStatus(`Downloaded ${meta.file}. Upload it next to index.html with this name.`);
+    } catch (error) {
+      log(`Building the JIT cache zip failed: ${error.message || error}`, 'error');
+      setStatus(`Could not build the JIT cache zip: ${error.message || error}`, true);
+    } finally {
+      button.disabled = false;
+    }
+  }
+
+
+  // Lists the browser databases of this site with their stores and record counts. Used to see
+  // whether the engine already keeps recorded JIT blocks on disk by itself.
+  async function logStorageReport() {
+    if (!indexedDB.databases) return;
+    try {
+      const list = await indexedDB.databases();
+      for (const info of list) {
+        if (!info.name) continue;
+        const db = await new Promise((resolve, reject) => {
+          const r = indexedDB.open(info.name);
+          r.onsuccess = () => resolve(r.result);
+          r.onerror = () => reject(r.error);
+          r.onupgradeneeded = () => { r.transaction.abort(); };
+        }).catch(() => null);
+        if (!db) { log(`Storage: database "${info.name}" could not be opened`, 'storage'); continue; }
+        const parts = [];
+        for (const name of Array.from(db.objectStoreNames)) {
+          try {
+            const count = await new Promise((resolve, reject) => {
+              const r = db.transaction(name, 'readonly').objectStore(name).count();
+              r.onsuccess = () => resolve(r.result);
+              r.onerror = () => reject(r.error);
+            });
+            parts.push(`${name}=${count}`);
+          } catch { parts.push(`${name}=?`); }
+        }
+        db.close();
+        log(`Storage: database "${info.name}" v${info.version}: ${parts.join(', ') || 'no stores'}`, 'storage');
+      }
+    } catch (error) {
+      log(`Storage report failed: ${error.message || error}`, 'storage');
+    }
+  }
+
+  async function offerStoredJitCache() {
+    const meta = await readJitMeta();
+    if (!meta || !meta.complete) return;
+    const button = $('jit-save');
+    button.textContent = `Download recorded JIT cache (${meta.count} blocks, ${meta.engine})`;
+    button.hidden = false;
+    button.onclick = downloadStoredJitCache;
+    log(`A recorded JIT cache is stored (${meta.count} blocks, engine ${meta.engine}, recorded ${meta.savedAt}). Press "${button.textContent}" to download it.`, 'jit');
+  }
+
+  // ---------- Saving while recording ----------
+  // Every few seconds the blocks recorded since the last time are moved to browser storage (disk):
+  // the game's own code is left out, the rest is written in small batches. So when the run ends
+  // there is almost nothing left to save, and nothing big ever has to be done at once.
+  const jitRec = {
+    db: null, ranges: null, stored: new Set(), seen: new Set(), kept: 0, dropped: 0,
+    busy: false, timer: null, flushes: 0, failed: false, regions: new Map(), packs: 0,
+  };
+
+  async function jitRecStart() {
+    if (jitRec.timer) return;
+    try {
+      jitRec.db = await jitDb();
+      await jitTx(jitRec.db, ['blocks', 'meta'], 'readwrite', (tx) => { tx.objectStore('blocks').clear(); tx.objectStore('meta').clear(); });
+      log('JIT cache: recording to browser storage as the game runs (every 3 s, ~200 blocks per stored record).', 'jit');
+    } catch (error) {
+      jitRec.failed = true;
+      log(`JIT cache: browser storage could not be opened: ${error.message || error}`, 'error');
+      return;
+    }
+    jitRec.timer = setInterval(() => { jitRecFlush(false).catch(() => {}); }, 3000);
+  }
+
+  // Moves the blocks that are not stored yet. Returns how many were added.
+  async function jitRecFlush(final) {
+    if (jitRec.busy || jitRec.failed || !jitRec.db) return 0;
+    const cache = typeof Module !== 'undefined' ? Module.wasmJitCache : null;
+    if (!cache || !cache.size) return 0;
+    jitRec.busy = true;
+    try {
+      if (!jitRec.ranges) {
+        const ranges = gameProgramRanges($('exe').value);
+        if (!ranges.some((r) => $('exe').value.toLowerCase().endsWith(`/${r.name.toLowerCase()}`) || /anytouhou-run\.exe$/i.test(r.name))) return 0; // the program is not readable yet
+        jitRec.ranges = ranges;
+        log(`Game program ranges that will be left out: ${ranges.map((r) => `${r.name} ${hex8(r.base)}-${hex8(r.end)}`).join(', ')}`, 'jit');
+      }
+      const inGame = (eip) => jitRec.ranges.some((r) => eip >= r.base && eip < r.end);
+      const fresh = [];
+      const limit = final ? Infinity : 2000; // at most this many per round while playing
+      for (const [k, data] of cache) {
+        const key = String(k);
+        if (jitRec.seen.has(key)) continue;
+        const parsed = parseWasmJitCacheKey(key);
+        if (!parsed) continue;
+        jitRec.seen.add(key);
+        const region = hex8(parsed.eip).slice(0, 2);
+        const count = jitRec.regions.get(region) || [0, 0];
+        if (inGame(parsed.eip)) { jitRec.dropped++; count[1]++; } else { fresh.push([key, data]); count[0]++; }
+        jitRec.regions.set(region, count);
+        if (fresh.length >= limit) break;
+      }
+      // Safari stores each value as its own file, which is slow (about 30 per second), so ~200
+      // blocks are packed into one stored record: their names, their sizes and one Blob of all bytes.
+      const PACK = 200;
+      for (let i = 0; i < fresh.length; i += PACK) {
+        const slice = fresh.slice(i, i + PACK);
+        const record = {
+          names: slice.map(([key]) => `${key}.wasm`),
+          sizes: slice.map(([, data]) => data.byteLength),
+          data: new Blob(slice.map(([, data]) => data)),
+        };
+        const id = `pack-${String(jitRec.packs++).padStart(5, '0')}`;
+        await jitTx(jitRec.db, ['blocks'], 'readwrite', (tx) => { tx.objectStore('blocks').put(record, id); });
+        for (const [key] of slice) jitRec.stored.add(key);
+        if (final) {
+          setStatus(`Saving the JIT cache: ${jitRec.stored.size} blocks stored…`);
+          if (((i / PACK) | 0) % 10 === 0) log(`JIT cache: ${jitRec.stored.size} Wine blocks stored so far`, 'jit');
+        }
+        await pause(0);
+      }
+      jitRec.kept = jitRec.stored.size;
+      jitRec.flushes++;
+      if (fresh.length && (jitRec.flushes <= 5 || jitRec.flushes % 5 === 0 || final)) {
+        log(`JIT cache: ${jitRec.kept} Wine blocks in storage (+${fresh.length}), ${jitRec.dropped} game blocks left out.`, 'jit');
+        storeLog();
+      }
+      return fresh.length;
+    } catch (error) {
+      jitRec.failed = true;
+      log(`JIT cache: writing to browser storage failed: ${error.message || error}`, 'error');
+      return 0;
+    } finally {
+      jitRec.busy = false;
+    }
+  }
+
+  // Ends the recording: stores what is left plus the block list, then reloads the page so the
+  // emulator's memory is freed. The fresh page offers the download.
+  async function saveJitCache() {
+    const button = $('jit-save');
+    button.disabled = true;
+    try {
+      if (jitRec.failed) throw new Error('writing to browser storage failed during the run (see the log above)');
+      if (typeof Module._wasm_jit_mt_prepare_export === 'function') Module._wasm_jit_mt_prepare_export();
+      clearInterval(jitRec.timer);
+      jitRec.timer = null;
+      while (jitRec.busy) await pause(50);
+      await checkpoint('Saving the JIT cache: storing the last blocks…');
+      for (let round = 0; round < 50; round++) {
+        if (!(await jitRecFlush(true))) break;
+      }
+      if (jitRec.failed) throw new Error('writing to browser storage failed (see the log above)');
+      if (!jitRec.kept) throw new Error('No Wine blocks were recorded. Is this the ?record=1 page, and has the game run?');
+      for (const key of jitRec.stored) if (jitRec.ranges.some((r) => { const e = parseWasmJitCacheKey(key).eip; return e >= r.base && e < r.end; })) throw new Error('Internal check failed: a game block was kept. Do not upload anything from this run.');
+      if (Module.wasmJitBlockMeta && Module.wasmJitBlockMeta.size > 0) {
+        const entries = Array.from(Module.wasmJitBlockMeta.values()).filter((e) => e && jitRec.stored.has(e.key)).sort((x, y) => (x.key < y.key ? -1 : x.key > y.key ? 1 : 0));
+        const manifest = { version: 1, cacheVersion: BOXEDWINE_WASM_JIT_CACHE_VERSION, generatedAt: new Date().toISOString(), entryCount: entries.length, runtime: Module.wasmJitRuntimeConstants || null, entries };
+        const bytes = new TextEncoder().encode(JSON.stringify(manifest));
+        const record = { names: ['boxedwine-jit-manifest.json'], sizes: [bytes.length], data: new Blob([bytes]) };
+        await jitTx(jitRec.db, ['blocks'], 'readwrite', (tx) => { tx.objectStore('blocks').put(record, 'manifest'); });
+      }
+      log(`JIT cache: ${jitRec.kept} Wine blocks kept, ${jitRec.dropped} game blocks left out.`, 'jit');
+      log(`Blocks per 16 MB address region (kept/left out): ${[...jitRec.regions].sort().map(([r, [k, d]]) => `${r}xxxxxx ${k}/${d}`).join('  ')}`, 'jit');
+      const count = jitRec.stored.size + (Module.wasmJitBlockMeta && Module.wasmJitBlockMeta.size > 0 ? 1 : 0);
+      const meta = { complete: true, count, file: JIT_CACHE_FILE, engine: VARIANT, savedAt: new Date().toISOString() };
+      await jitTx(jitRec.db, ['meta'], 'readwrite', (tx) => { tx.objectStore('meta').put(meta, 'info'); });
+      jitRec.db.close();
+      await checkpoint(`Saving the JIT cache: done, ${count} files are in storage. Reloading to free the emulator's memory; then press "Download recorded JIT cache".`);
+      location.reload();
+    } catch (error) {
+      log(`Saving the JIT cache failed: ${error.message || error}`, 'error');
+      setStatus(`Could not save the JIT cache: ${error.message || error}`, true);
+    } finally {
+      button.disabled = false;
+    }
+  }
+
+  // ---------- Autopilot ----------
+  // For recording the JIT cache without watching the game: the picture is hidden (see styles.css)
+  // and keys are sent the way the on-screen buttons send them. The menus are walked with the
+  // confirm key, then the ship holds the shot key and wanders about, bombing now and then. Holding
+  // the shot key also moves through any talking and a continue question. Last, the pause menu.
+  let autopilotStop = false;
+  async function runAutopilot() {
+    const wait = (Number(PAGE_PARAMS.get('autowait')) || 45) * 1000;
+    const minutes = Number(PAGE_PARAMS.get('autominutes')) || 4;
+    const tap = async (code, hold = 180) => { press(code, 'auto'); await pause(hold); release(code, 'auto'); };
+    const alive = () => !autopilotStop && $('stop') && !$('stop').disabled;
+    const arrows = ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'];
+    log(`Autopilot: the picture is hidden. Starting in ${wait / 1000} s, playing for ${minutes} min.`, 'jit');
+    await pause(wait);
+    for (let i = 0; i < 6 && alive(); i++) { await tap('KeyZ'); await pause(2500); } // title, difficulty, character, shot type
+    log('Autopilot: playing.', 'jit');
+    press('KeyZ', 'auto');
+    const end = performance.now() + minutes * 60000;
+    let held = [];
+    while (performance.now() < end && alive()) {
+      for (const code of held) release(code, 'auto');
+      held = [];
+      for (const code of arrows) if (Math.random() < 0.3) { press(code, 'auto'); held.push(code); }
+      if (Math.random() < 0.3) { press('ShiftLeft', 'auto'); held.push('ShiftLeft'); }
+      if (Math.random() < 0.04) tap('KeyX');
+      await pause(300 + Math.random() * 600);
+    }
+    for (const code of held) release(code, 'auto');
+    release('KeyZ', 'auto');
+    if (alive()) {
+      await tap('Escape'); await pause(1500);
+      await tap('ArrowDown'); await pause(800);
+      await tap('KeyZ'); await pause(4000);
+    }
+    log('Autopilot: finished.', 'jit');
+    if (RECORDING && alive()) { await saveJitCache(); return; }
+    setStatus('Autopilot finished. You can save the JIT cache.');
   }
 
   function runProgram() {
@@ -1606,7 +2983,26 @@
     $('setup').addEventListener('submit', launch);
     $('setup').addEventListener('change', saveSettings);
     $('stop').addEventListener('click', stop);
+    if (RECORDING) {
+      $('jit-save').hidden = false;
+      $('jit-save').onclick = saveJitCache;
+    }
+    offerStoredJitCache();
+    logStorageReport();
+    if (RECORDING) {
+      // A new run records new blocks, so the button goes back to saving them.
+      $('run-exe').addEventListener('click', () => {
+        $('jit-save').textContent = 'Save Wine-only JIT cache';
+        $('jit-save').onclick = saveJitCache;
+        jitRecStart();
+      });
+    }
     $('run-exe').addEventListener('click', runProgram);
+    if (AUTOPILOT) {
+      $('run-exe').addEventListener('click', () => { autopilotStop = false; runAutopilot(); });
+      $('stop').addEventListener('click', () => { autopilotStop = true; });
+    }
+    startMemoryReporter();
 
     // iPad Safari: the file dialog must be opened directly from a tap.
     $('pick-zip').addEventListener('click', () => $('zip').click());

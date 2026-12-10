@@ -228,7 +228,8 @@
         let crc = 0;
         for (let c = 0; c < file.chunks; c++) {
           checkAbort(signal);
-          const stored = await library.getChunk(id, index, c);
+          let stored = await library.getChunk(id, index, c);
+          if (stored instanceof Blob) stored = await stored.arrayBuffer();
           if (!stored) throw Object.assign(new Error(`Storage lost part of ${file.path}.`), { entry: file.path });
           const bytes = new Uint8Array(stored);
           if (c === 0 && file.path === mainProgram && !(bytes[0] === 0x4d && bytes[1] === 0x5a)) {
@@ -271,11 +272,246 @@
     }
   }
 
+  // ---------- Lazy files ----------
+  // The game's big files (for Touhou 6 the music is 300 MB) do not have to sit in memory. A lazy
+  // file looks like a normal file to the emulator, but its bytes stay in browser storage as Blobs
+  // and are read back in blocks when the game asks for them. A synchronous request on a small
+  // piece of a stored Blob is fast (well under a millisecond per 64 KB on an iPad), so the game
+  // never has to wait on anything slower than that, and the last few blocks are kept in a small
+  // cache. Programs (.exe, .dll and so on) are always loaded normally.
+  const LAZY_BLOCK = 512 * 1024; // must divide CHUNK
+  const NEVER_LAZY = /\.(exe|dll|sys|drv|ocx|cpl|so|bat|cmd|msi|ini|cfg|reg)$/i;
+
+  // Reads a piece of a Blob at once. This is what makes lazy files possible.
+  function syncSlice(blob, start, end) {
+    const url = URL.createObjectURL(blob.slice(start, end));
+    try {
+      const request = new XMLHttpRequest();
+      request.open('GET', url, false);
+      request.overrideMimeType('text/plain; charset=x-user-defined'); // one character per byte
+      request.send();
+      const text = request.responseText;
+      if (text.length !== end - start) throw new Error(`short read (${text.length} of ${end - start})`);
+      const out = new Uint8Array(text.length);
+      for (let i = 0; i < text.length; i++) out[i] = text.charCodeAt(i) & 255;
+      return out;
+    } finally {
+      URL.revokeObjectURL(url);
+    }
+  }
+
+  function supportsSyncBlob() {
+    try {
+      const out = syncSlice(new Blob([new Uint8Array([1, 2, 3, 4])]), 1, 3);
+      return out.length === 2 && out[0] === 2 && out[1] === 3;
+    } catch {
+      return false;
+    }
+  }
+
+  const isLazyCandidate = (file, lazy) => file.size >= (lazy.minSize || LAZY_BLOCK) && !NEVER_LAZY.test(file.path);
+
+  // Chunks were first stored as plain buffers. A buffer read back from storage is in memory, but a
+  // stored Blob stays on disk, so each chunk of a lazy file is stored once more as a Blob.
+  async function blobsOf(library, manifest, index, file, onConverted) {
+    const blobs = [];
+    for (let c = 0; c < file.chunks; c++) {
+      let stored = await library.getChunk(manifest.id, index, c);
+      if (!stored) throw new Error(`The stored game is damaged at ${file.path}. Install the zip again.`);
+      if (!(stored instanceof Blob)) {
+        await library.putChunk(manifest.id, index, c, new Blob([stored]));
+        release(stored);
+        stored = await library.getChunk(manifest.id, index, c); // the stored copy, not the one made in memory
+        onConverted();
+        await breathe();
+      }
+      blobs.push(stored);
+    }
+    return blobs;
+  }
+
+  function createLazyFiles({ FS, manifest, cacheBytes = 32 * 1024 * 1024, log = () => {} }) {
+    const chunkSize = manifest.chunkSize || CHUNK;
+    const cache = new Map(); // "file:block" -> bytes, oldest first
+    let cached = 0;
+    let nextId = 1;
+    const stats = {
+      files: 0, totalBytes: 0, residentBytes: 0, reads: 0, hits: 0, blocks: 0, ahead: 0, predicted: 0, headHits: 0, readMs: 0, slowest: 0, failures: 0,
+    };
+
+    // Reading ahead. A block that is not cached costs a synchronous read, and while the emulator
+    // is busy (JIT compiling on all cores) one such read can take hundreds of milliseconds, which
+    // stops the game. Music and other streamed files are read front to back, so as soon as a file
+    // is being read in order the next blocks are fetched in the background, which does not stop
+    // anything, and by the time the game asks for them they are already in memory.
+    const AHEAD = 2; // blocks (1 MB) fetched in advance inside a file being read in order
+    const pending = new Set();
+    // The first blocks of the files the game is likely to open next are pinned, so streaming the
+    // current file does not push them out. Pins are few and small (HEAD_BLOCKS per file, at most
+    // MAX_PINNED blocks), and count towards the same memory budget as everything else.
+    const HEAD_BLOCKS = 2; // 1 MB at the start of a predicted file
+    const NEXT_FILES = 2; // how many files ahead
+    const MAX_PINNED = 6;
+    const pinned = new Set();
+    const remember = (key, data) => {
+      if (cache.has(key)) return;
+      cache.set(key, data);
+      cached += data.length;
+      for (const oldest of cache.keys()) {
+        if (cached <= cacheBytes || cache.size <= 1) break;
+        if (pinned.has(oldest) || oldest === key) continue;
+        cached -= cache.get(oldest).length;
+        cache.delete(oldest);
+      }
+      stats.residentBytes = cached;
+    };
+    const pin = (key) => {
+      pinned.delete(key);
+      pinned.add(key);
+      while (pinned.size > MAX_PINNED) pinned.delete(pinned.values().next().value);
+    };
+    function fetchBlock(state, n, thenPin) {
+      const start = n * LAZY_BLOCK;
+      if (start >= state.size) return;
+      const key = `${state.id}:${n}`;
+      if (cache.has(key)) { if (thenPin) pin(key); return; }
+      if (pending.has(key)) return;
+      const c = Math.floor(start / chunkSize);
+      const inside = start - c * chunkSize;
+      const blob = state.blobs[c];
+      pending.add(key);
+      blob.slice(inside, Math.min(inside + LAZY_BLOCK, blob.size)).arrayBuffer().then((buffer) => {
+        pending.delete(key);
+        remember(key, new Uint8Array(buffer));
+        if (thenPin) pin(key);
+        stats.ahead++;
+      }, () => { pending.delete(key); });
+    }
+
+    // Which files come next. The order in which the game opened its files last time is remembered
+    // (per game, in this browser) and tried first; before that is known, the next files by name
+    // in the same folder are used, which suits numbered music and data files.
+    const byName = [];
+    const files = new Map(); // full path -> state
+    let sorted = false;
+    let lastOpened = null;
+    const seqKey = `dock-lazy-order:${manifest.id}`;
+    let follows = {};
+    try { follows = JSON.parse(localStorage.getItem(seqKey) || '{}') || {}; } catch { follows = {}; }
+    let saveTimer = 0;
+    function learn(from, to) {
+      if (!from || from === to) return;
+      const list = (follows[from] = (follows[from] || []).filter((x) => x !== to));
+      list.unshift(to);
+      list.length = Math.min(list.length, 3);
+      clearTimeout(saveTimer);
+      saveTimer = setTimeout(() => { try { localStorage.setItem(seqKey, JSON.stringify(follows)); } catch { /* full or blocked */ } }, 2000);
+    }
+    function predict(state) {
+      if (!sorted) { byName.sort((a, b) => a.localeCompare(b, undefined, { numeric: true })); sorted = true; }
+      const out = [];
+      for (const name of follows[state.full] || []) if (files.has(name) && name !== state.full && out.length < NEXT_FILES) out.push(name);
+      const folder = state.full.slice(0, state.full.lastIndexOf('/') + 1);
+      let at = byName.indexOf(state.full);
+      for (let i = at + 1; i < byName.length && out.length < NEXT_FILES; i++) {
+        if (byName[i].startsWith(folder) && !byName[i].slice(folder.length).includes('/') && !out.includes(byName[i])) out.push(byName[i]);
+      }
+      return out;
+    }
+    function opened(state) {
+      if (lastOpened === state.full) return;
+      learn(lastOpened, state.full);
+      lastOpened = state.full;
+      for (let n = 0; n < HEAD_BLOCKS; n++) fetchBlock(state, n, true); // this file's own start, in case it is not cached yet
+      for (const name of predict(state)) {
+        const next = files.get(name);
+        stats.predicted++;
+        for (let n = 0; n < HEAD_BLOCKS; n++) fetchBlock(next, n, true);
+      }
+    }
+
+    function readAhead(state, b) {
+      const last = state.last;
+      state.last = b;
+      if (!(b === 0 || last === b - 1 || last === b)) return; // random access, nothing to guess
+      for (let n = b + 1; n <= b + AHEAD; n++) fetchBlock(state, n, false);
+    }
+
+    function block(state, b) {
+      const key = `${state.id}:${b}`;
+      let data = cache.get(key);
+      if (data) {
+        cache.delete(key);
+        cache.set(key, data);
+        stats.hits++;
+        if (pinned.has(key)) stats.headHits++;
+        readAhead(state, b);
+        return data;
+      }
+      const start = b * LAZY_BLOCK;
+      const c = Math.floor(start / chunkSize);
+      const inside = start - c * chunkSize;
+      const blob = state.blobs[c];
+      const t0 = performance.now();
+      data = syncSlice(blob, inside, Math.min(inside + LAZY_BLOCK, blob.size));
+      const took = performance.now() - t0;
+      stats.blocks++;
+      stats.readMs += took;
+      stats.slowest = Math.max(stats.slowest, took);
+      remember(key, data);
+      readAhead(state, b);
+      return data;
+    }
+
+    function add(full, file, blobs) {
+      FS.writeFile(full, new Uint8Array(0));
+      const node = FS.lookupPath(full).node;
+      node.usedBytes = file.size; // stat and seeking see the real size
+      const state = { id: nextId++, blobs, full, size: file.size, last: -2 };
+      stats.files++;
+      stats.totalBytes += file.size;
+      files.set(full, state);
+      byName.push(full);
+      sorted = false;
+      const base = node.stream_ops;
+      node.stream_ops = {
+        ...base,
+        open(stream) { base.open?.(stream); opened(state); },
+        read(stream, buffer, offset, length, position) {
+          if (position >= file.size) return 0;
+          const size = Math.min(file.size - position, length);
+          stats.reads++;
+          try {
+            let done = 0;
+            while (done < size) {
+              const at = position + done;
+              const b = Math.floor(at / LAZY_BLOCK);
+              const data = block(state, b);
+              const inside = at - b * LAZY_BLOCK;
+              const take = Math.min(size - done, data.length - inside);
+              buffer.set(data.subarray(inside, inside + take), offset + done);
+              done += take;
+            }
+          } catch (error) {
+            stats.failures++;
+            if (stats.failures <= 3) log(`A lazy file could not be read (${state.full.split('/').pop()} at ${(position / 1048576).toFixed(1)} MB): ${error.message || error}`);
+            throw new FS.ErrnoError(29); // EIO
+          }
+          return size;
+        },
+        write() { throw new FS.ErrnoError(63); },
+        mmap() { throw new FS.ErrnoError(43); },
+      };
+    }
+
+    return { add, stats, update() { stats.residentBytes = cached; } };
+  }
+
   // ---------- Loading into the emulator's drive ----------
   // BoxedWine reads this drive with ordinary file calls, so every file must be in
   // the Emscripten filesystem (in memory) while the game runs.
 
-  async function loadIntoDrive({ library, manifest, FS, root, onProgress }) {
+  async function loadIntoDrive({ library, manifest, FS, root, onProgress, lazy = null }) {
     const tracker = createTracker('load', manifest.name, onProgress);
     const changed = new Map();
     for (const path of await library.changePaths(manifest.id)) changed.set(path, true);
@@ -292,6 +528,14 @@
 
     tracker.update({ phase: 'loading', total: manifest.files.length, totalBytes: manifest.totalBytes }, true);
     FS.mkdirTree(root);
+    // lazy = { minSize, cacheBytes, log }: big files are not copied into memory, see createLazyFiles.
+    if (lazy && !supportsSyncBlob()) {
+      lazy.log?.('This browser cannot read stored files on demand, so all game files are loaded into memory.');
+      lazy = null;
+    }
+    const lazyFiles = lazy ? createLazyFiles({ FS, manifest, cacheBytes: lazy.cacheBytes, log: lazy.log }) : null;
+    if (lazyFiles) Dock.installer.lazy = lazyFiles;
+    let converted = 0;
     const changes = new Map(); // only the small flags are kept
     const lateFiles = [];
     for (const path of changed.keys()) {
@@ -312,11 +556,21 @@
       if (flags?.deleted || flags?.dir) continue;
       if (flags) {
         place(file.path, new Uint8Array((await library.getChange(manifest.id, file.path)).data));
+      } else if (lazyFiles && isLazyCandidate(file, lazy)) {
+        const full = `${root}/${file.path}`;
+        FS.mkdirTree(parentOf(full));
+        const blobs = await blobsOf(library, manifest, index, file, () => {
+          converted++;
+          if (converted === 1) lazy.log?.('Preparing the stored game for reading on demand (one time, a few seconds)…');
+        });
+        lazyFiles.add(full, file, blobs);
+        tracker.update({ bytesDone: tracker.state.bytesDone + file.size });
       } else {
         const bytes = new Uint8Array(file.size);
         let at = 0;
         for (let c = 0; c < file.chunks; c++) {
-          const stored = await library.getChunk(manifest.id, index, c);
+          let stored = await library.getChunk(manifest.id, index, c);
+          if (stored instanceof Blob) stored = await stored.arrayBuffer();
           if (!stored || at + stored.byteLength > file.size) {
             throw new Error(`The stored game is damaged at ${file.path}. Install the zip again.`);
           }
