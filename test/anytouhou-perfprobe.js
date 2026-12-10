@@ -458,6 +458,19 @@
         parts.push('jit: hits=' + (st.hits - prev.hits) + ' misses=' + (st.misses - prev.misses) + ' saved=' + (st.saved - prev.saved));
         P.prevStats = { hits: st.hits, misses: st.misses, saved: st.saved };
       }
+      // Sound: the engine's own worklet counters (cumulative, so print the change per window).
+      try {
+        var A = window.Module && Module.boxedwineAudio;
+        var snap = A && A.snapshot && A.snapshot();
+        var dev = snap && snap.devices && snap.devices[0];
+        if (dev) {
+          var pa = P.prevAudio || { frames: 0, eps: 0 };
+          var dFrames = dev.starvedFrames - pa.frames, dEps = dev.starvationEpisodes - pa.eps;
+          P.prevAudio = { frames: dev.starvedFrames, eps: dev.starvationEpisodes };
+          parts.push('audio: ' + snap.state + ' underruns=' + dEps + ' (' + (dFrames * 1000 / (snap.sampleRate || 48000)).toFixed(0) + ' ms silent) queued=' +
+            dev.queuedMs.toFixed(0) + ' ms maxEver=' + dev.maxQueuedMs.toFixed(0) + ' ms target=' + dev.targetQueueMs.toFixed(0) + ' ms queueFull=' + dev.queueFailures);
+        }
+      } catch (e) {}
       if (w.jitPuts || w.jitPutsSkipped) parts.push('jitIdbPuts=' + w.jitPuts + (w.jitPutsSkipped ? ' skipped=' + w.jitPutsSkipped : ''));
       log('window ' + secs.toFixed(1) + 's ' + (parts.length ? parts.join(' | ') : 'quiet'));
     }, P.winMs);
