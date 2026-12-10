@@ -105,7 +105,7 @@
   const LOG_KEY = 'danmaku-dock-log';
   const LOG_MAX = 20000;        // lines kept for Copy and Download
   const LOG_HEAD = 4000;        // the first lines are never trimmed, so the start of a run survives
-  const LOG_SHOWN = 3000;       // lines shown on screen
+  const LOG_SHOWN = 600;        // lines shown on screen (a big textarea re-laid-out several times a second costs frames while the game runs)
 
   const SETTINGS_KEY = 'danmaku-dock-settings';
   const SAVED_FIELDS = ['resolution', 'sound', 'japanese', 'custom', 'show-touch'];
@@ -761,8 +761,8 @@
     }
     unshown = true;
     // Updates are batched: the engine can print thousands of lines quickly.
-    flushTimer ||= setTimeout(flushLog, 200);
-    storeTimer ||= setTimeout(storeLog, 2000);
+    flushTimer ||= setTimeout(flushLog, 1000);
+    storeTimer ||= setTimeout(storeLog, 5000);
   }
 
   function flushLog() {
@@ -770,11 +770,18 @@
     flushTimer = null;
     const view = $('log-view');
     if (!view || !unshown) return;
+    const panel = view.closest('details');
+    if (panel && !panel.open) return; // closed panel: nothing to draw; it is filled when the panel is opened
     const atBottom = view.scrollHeight - view.scrollTop - view.clientHeight < 30;
     unshown = false;
     view.value = entries.slice(-LOG_SHOWN).join('\n');
     if (atBottom) view.scrollTop = view.scrollHeight;
   }
+  // Opening the log panel fills it (flushLog skips the work while it is closed).
+  document.addEventListener('toggle', (e) => {
+    const view = $('log-view');
+    if (view && e.target && e.target.open && e.target.contains && e.target.contains(view)) flushLog();
+  }, true);
 
   // ---- Memory reporter ----
   // Safari gives a page no way to read its total memory use, so this adds up what can be
@@ -924,7 +931,7 @@
   function storeLog() {
     clearTimeout(storeTimer);
     storeTimer = null;
-    try { sessionStorage.setItem(LOG_KEY, entries.slice(-1500).join('\n')); } catch { /* full or blocked */ }
+    try { sessionStorage.setItem(LOG_KEY, entries.slice(-800).join('\n')); } catch { /* full or blocked */ }
   }
 
   const engineHooks = {};
@@ -1059,7 +1066,7 @@
     }
     navigator.serviceWorker?.addEventListener('controllerchange', () => log('Service worker changed', 'page'));
 
-    log('Build 20261209x (Boxedwine 26R2, Wine 11 image)', 'env');
+    log('Build 20261210a (Boxedwine 26R2, Wine 11 image)', 'env');
     log(`Browser: ${navigator.userAgent}`, 'env');
     log(`URL${location.href}; screen ${innerWidth}x${innerHeight} @${devicePixelRatio}x; touch points ${navigator.maxTouchPoints}`, 'env');
     log(`crossOriginIsolated=${window.crossOriginIsolated}; SharedArrayBuffer=${typeof SharedArrayBuffer !== 'undefined'}; `
