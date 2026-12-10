@@ -1066,7 +1066,7 @@
     }
     navigator.serviceWorker?.addEventListener('controllerchange', () => log('Service worker changed', 'page'));
 
-    log('Build 20261210a (Boxedwine 26R2, Wine 11 image)', 'env');
+    log('Build 20261210b (Boxedwine 26R2, Wine 11 image)', 'env');
     log(`Browser: ${navigator.userAgent}`, 'env');
     log(`URL${location.href}; screen ${innerWidth}x${innerHeight} @${devicePixelRatio}x; touch points ${navigator.maxTouchPoints}`, 'env');
     log(`crossOriginIsolated=${window.crossOriginIsolated}; SharedArrayBuffer=${typeof SharedArrayBuffer !== 'undefined'}; `
@@ -1754,7 +1754,7 @@
     KeyZ: ['z', 90], KeyX: ['x', 88], KeyC: ['c', 67],
     ShiftLeft: ['Shift', 16, 1], Escape: ['Escape', 27],
   };
-  const MIN_HOLD_MS = 60; // a very quick tap must still be seen by the game
+  const MIN_HOLD_MS = 110; // a very quick tap must still be seen by the game (it reads the keyboard once per frame, and heavy frames take 50-100 ms)
 
   const holders = new Map(); // code -> Set of whatever is holding that key
   const downAt = new Map();  // codes the game currently sees as pressed
