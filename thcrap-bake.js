@@ -946,6 +946,15 @@
     const decoded = {};
     const report = { archives: [], patched: [], missing: [], notDat: [], images: [], imagesMissing: [], imagesFailed: [] };
     const seenPics = new Set();
+    const skippedPics = new Set();
+    // A sprite layout (.anm) whose texture is named '@' describes a surface the game draws its own text into
+    // (dialogue, music room comments). thcrap's patched layouts for those assume its in-game hooks (a wider
+    // text surface); without the hooks the game's text goes missing, so such layouts are left as the game has them.
+    const runtimeSurfaceAnm = (b) => {
+      if (!b || b.length < 64) return false;
+      const off = (b[28] | (b[29] << 8) | (b[30] << 16) | (b[31] << 24)) >>> 0;
+      return off > 0 && off < b.length && b[off] === 0x40;
+    };
     // Which patch file (if any) belongs to a game file name.
     const imageFor = (key) => {
       if (!Object.keys(pics).length) return null;
@@ -956,7 +965,9 @@
         return null;
       }
       if (/\.png$/.test(key)) return pics[key] ? { source: key, mode: 'rgb' } : null;
-      return pics[key] ? { source: key, mode: 'raw' } : null;
+      if (!pics[key]) return null;
+      if (/\.anm$/.test(key) && runtimeSurfaceAnm(pics[key])) return { source: key, mode: 'skip' };
+      return { source: key, mode: 'raw' };
     };
     const buildImage = (pic, e, u8) => {
       const src = pics[pic.source];
@@ -1004,7 +1015,10 @@
           }
         }
         const pic = imageFor(key);
-        if (pic) {
+        if (pic && pic.mode === 'skip') {
+          if (!skippedPics.has(pic.source)) say('layout ' + arcName + ':' + e.name + ' left as the game has it (text surface that needs thcrap\'s in-game hooks)');
+          skippedPics.add(pic.source);
+        } else if (pic) {
           try {
             const res = buildImage(pic, e, u8);
             const z = lzss(res.bytes, 12);
@@ -1046,8 +1060,9 @@
       }
     }
     for (const k of Object.keys(wanted)) if (!seen.has(k) && patcherFor(k)) report.missing.push(k);
-    for (const k of Object.keys(pics)) if (!seenPics.has(k) && !/_a\.png$/.test(k)) report.imagesMissing.push(k);
+    for (const k of Object.keys(pics)) if (!seenPics.has(k) && !skippedPics.has(k) && !/_a\.png$/.test(k)) report.imagesMissing.push(k);
     report.imagesUsed = Array.from(seenPics);
+    report.imagesSkipped = Array.from(skippedPics);
     return { files, report };
   }
 

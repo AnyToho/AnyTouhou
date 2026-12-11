@@ -520,6 +520,7 @@
     const englishLog = (text) => { try { english.log?.(text); } catch { /* logging must never break loading */ } };
     const englishFound = new Set();
     const imagesFound = new Set();
+    const imagesSkipped = new Set();
     const imagesWanted = englishOn && english.images ? Object.keys(english.images).map((name) => name.toLowerCase()).filter((name) => !/_a\.png$/.test(name)) : [];
     const englishSummary = { archives: 0, patchedArchives: 0, patchedFiles: 0, failed: 0, imageEntries: 0, imageFailed: 0, imageMs: 0 };
     const isEnglishCandidate = (path) => englishOn && /\.dat$/i.test(path);
@@ -532,6 +533,7 @@
         englishSummary.imageMs += Math.round(performance.now() - started);
         for (const item of result.report.patched) englishFound.add(String(item.file).toLowerCase());
         for (const name of result.report.imagesUsed || []) imagesFound.add(name);
+        for (const name of result.report.imagesSkipped || []) imagesSkipped.add(name);
         englishSummary.imageEntries += (result.report.images || []).length;
         englishSummary.imageFailed += (result.report.imagesFailed || []).length;
         const rebuilt = result.files[path];
@@ -636,9 +638,11 @@
       tracker.report.english = { ...englishSummary, wanted: wanted.length, found: englishFound.size, missing };
       englishLog(`English patch: ${englishFound.size} of ${wanted.length} text files patched in ${englishSummary.patchedArchives} of ${englishSummary.archives} archive(s)${englishSummary.failed ? `, ${englishSummary.failed} failed` : ''}${missing.length ? `. Not found in the game files: ${missing.join(', ')}` : ''}.`);
       if (imagesWanted.length) {
-        const missingImages = imagesWanted.filter((name) => !imagesFound.has(name));
-        tracker.report.english.images = { wanted: imagesWanted.length, found: imagesFound.size, entries: englishSummary.imageEntries, failed: englishSummary.imageFailed, missing: missingImages };
-        englishLog(`English images: ${imagesFound.size} of ${imagesWanted.length} picture/layout files placed (${englishSummary.imageEntries} game files changed${englishSummary.imageFailed ? `, ${englishSummary.imageFailed} failed` : ''}) in ${englishSummary.imageMs} ms with the text patch${missingImages.length ? `. Not found in the game files: ${missingImages.join(', ')}` : ''}.`);
+        const skipped = imagesWanted.filter((name) => imagesSkipped.has(name));
+        const missingImages = imagesWanted.filter((name) => !imagesFound.has(name) && !imagesSkipped.has(name));
+        const wantedNow = imagesWanted.length - skipped.length;
+        tracker.report.english.images = { wanted: wantedNow, found: imagesFound.size, entries: englishSummary.imageEntries, failed: englishSummary.imageFailed, missing: missingImages, skipped };
+        englishLog(`English images: ${imagesFound.size} of ${wantedNow} picture/layout files placed (${englishSummary.imageEntries} game files changed${englishSummary.imageFailed ? `, ${englishSummary.imageFailed} failed` : ''}) in ${englishSummary.imageMs} ms with the text patch${missingImages.length ? `. Not found in the game files: ${missingImages.join(', ')}` : ''}${skipped.length ? `. Left as the game has them (need thcrap's in-game hooks): ${skipped.join(', ')}` : ''}.`);
       }
     }
     tracker.finish('done');
