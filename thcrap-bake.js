@@ -119,8 +119,9 @@
 
   // Greedy LZSS with a hash chain. The stream format is what the game reads;
   // the encoder only has to be valid, not identical to thtk's output.
-  function lzss(input) {
+  function lzss(input, maxSteps) {
     const n = input.length;
+    const limit = maxSteps || 48;
     const bw = new BitWriter();
     const HSIZE = 1 << 14;
     const headTab = new Int32Array(HSIZE).fill(-1);
@@ -142,7 +143,7 @@
         let cand = headTab[hashAt(pos)];
         let steps = 0;
         const maxLen = Math.min(MAX_MATCH, n - pos);
-        while (cand >= 0 && steps++ < 48) {
+        while (cand >= 0 && steps++ < limit) {
           const d = pos - cand;
           if (d >= 1 && d <= DICT_SIZE - MAX_MATCH - 2) {
             const ringOff = (1 + cand) & DICT_MASK;
@@ -597,6 +598,319 @@
   }
 
   // ------------------------------------------------------------- driver ----
+  // ------------------------------------------------------- inflate + png ---
+  // A small synchronous inflate (the installer runs synchronously and the browser's
+  // DecompressionStream is async), a PNG reader and a PNG writer. thcrap turns every
+  // patch PNG of TH06 into two plain 24-bit RGB PNGs: the colours, and an alpha mask
+  // (alpha copied into R, G and B). The writer below makes exactly those two files.
+  const LBASE = [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258];
+  const LEXT = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0];
+  const DBASE = [1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577];
+  const DEXT = [0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13];
+  const CLORDER = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15];
+
+  function huffTable(lengths, n) {
+    const count = new Uint16Array(16);
+    const symbols = new Uint16Array(n);
+    const offs = new Uint16Array(16);
+    for (let i = 0; i < n; i++) count[lengths[i]]++;
+    count[0] = 0;
+    for (let len = 1; len < 15; len++) offs[len + 1] = offs[len] + count[len];
+    for (let s = 0; s < n; s++) if (lengths[s]) symbols[offs[lengths[s]]++] = s;
+    return { count, symbols };
+  }
+
+  let fixedTables = null;
+  function getFixedTables() {
+    if (!fixedTables) {
+      const l = new Uint8Array(288);
+      for (let i = 0; i < 144; i++) l[i] = 8;
+      for (let i = 144; i < 256; i++) l[i] = 9;
+      for (let i = 256; i < 280; i++) l[i] = 7;
+      for (let i = 280; i < 288; i++) l[i] = 8;
+      const d = new Uint8Array(30).fill(5);
+      fixedTables = { lit: huffTable(l, 288), dist: huffTable(d, 30) };
+    }
+    return fixedTables;
+  }
+
+  // Raw deflate data from src[pos...]; outLen is the exact size the caller expects.
+  function inflateRaw(src, pos, outLen) {
+    const out = new Uint8Array(outLen);
+    let op = 0;
+    let bitbuf = 0;
+    let bitcnt = 0;
+    const bits = (need) => {
+      while (bitcnt < need) {
+        if (pos >= src.length) throw new Error('inflate: ran out of data');
+        bitbuf |= src[pos++] << bitcnt;
+        bitcnt += 8;
+      }
+      const v = bitbuf & ((1 << need) - 1);
+      bitbuf >>>= need;
+      bitcnt -= need;
+      return v;
+    };
+    const sym = (h) => {
+      let code = 0;
+      let first = 0;
+      let index = 0;
+      for (let len = 1; len < 16; len++) {
+        code |= bits(1);
+        const c = h.count[len];
+        if (code - c < first) return h.symbols[index + (code - first)];
+        index += c;
+        first += c;
+        first <<= 1;
+        code <<= 1;
+      }
+      throw new Error('inflate: bad code');
+    };
+    let last;
+    do {
+      last = bits(1);
+      const type = bits(2);
+      if (type === 0) {
+        bitbuf = 0;
+        bitcnt = 0;
+        const len = src[pos] | (src[pos + 1] << 8);
+        pos += 4;
+        if (pos + len > src.length || op + len > outLen) throw new Error('inflate: stored block overflow');
+        out.set(src.subarray(pos, pos + len), op);
+        op += len;
+        pos += len;
+        continue;
+      }
+      let lit;
+      let dist;
+      if (type === 1) {
+        const f = getFixedTables();
+        lit = f.lit;
+        dist = f.dist;
+      } else if (type === 2) {
+        const nlen = bits(5) + 257;
+        const ndist = bits(5) + 1;
+        const ncode = bits(4) + 4;
+        const cl = new Uint8Array(19);
+        for (let i = 0; i < ncode; i++) cl[CLORDER[i]] = bits(3);
+        const clTable = huffTable(cl, 19);
+        const lengths = new Uint8Array(nlen + ndist);
+        let idx = 0;
+        while (idx < nlen + ndist) {
+          const s = sym(clTable);
+          if (s < 16) {
+            lengths[idx++] = s;
+          } else {
+            let rep;
+            let val = 0;
+            if (s === 16) {
+              if (idx === 0) throw new Error('inflate: bad repeat');
+              val = lengths[idx - 1];
+              rep = 3 + bits(2);
+            } else if (s === 17) {
+              rep = 3 + bits(3);
+            } else {
+              rep = 11 + bits(7);
+            }
+            if (idx + rep > nlen + ndist) throw new Error('inflate: bad lengths');
+            while (rep--) lengths[idx++] = val;
+          }
+        }
+        lit = huffTable(lengths.subarray(0, nlen), nlen);
+        dist = huffTable(lengths.subarray(nlen), ndist);
+      } else {
+        throw new Error('inflate: bad block type');
+      }
+      for (;;) {
+        const s = sym(lit);
+        if (s < 256) {
+          if (op >= outLen) throw new Error('inflate: output overflow');
+          out[op++] = s;
+        } else if (s === 256) {
+          break;
+        } else {
+          const li = s - 257;
+          if (li >= 29) throw new Error('inflate: bad length');
+          const len = LBASE[li] + bits(LEXT[li]);
+          const di = sym(dist);
+          if (di >= 30) throw new Error('inflate: bad distance');
+          const d = DBASE[di] + bits(DEXT[di]);
+          if (d > op || op + len > outLen) throw new Error('inflate: bad match');
+          for (let k = 0; k < len; k++, op++) out[op] = out[op - d];
+        }
+      }
+    } while (!last);
+    return op === outLen ? out : out.subarray(0, op);
+  }
+
+  const u32be = (b, p) => ((b[p] << 24) | (b[p + 1] << 16) | (b[p + 2] << 8) | b[p + 3]) >>> 0;
+
+  function pngSize(u8) {
+    if (!u8 || u8.length < 24 || u8[1] !== 0x50 || u8[2] !== 0x4e || u8[3] !== 0x47) return null;
+    return { width: u32be(u8, 16), height: u32be(u8, 20) };
+  }
+
+  // Any non-interlaced PNG -> { width, height, rgba } (8 bits per channel, straight alpha).
+  function decodePng(u8) {
+    if (!pngSize(u8) || u8[0] !== 0x89) throw new Error('not a PNG');
+    let pos = 8;
+    let width = 0, height = 0, depth = 0, ctype = 0, interlace = 0;
+    let palette = null;
+    let trns = null;
+    const idat = [];
+    let idatLen = 0;
+    while (pos + 8 <= u8.length) {
+      const len = u32be(u8, pos);
+      const type = String.fromCharCode(u8[pos + 4], u8[pos + 5], u8[pos + 6], u8[pos + 7]);
+      const data = u8.subarray(pos + 8, pos + 8 + len);
+      pos += 12 + len;
+      if (type === 'IHDR') {
+        width = u32be(data, 0);
+        height = u32be(data, 4);
+        depth = data[8];
+        ctype = data[9];
+        interlace = data[12];
+      } else if (type === 'PLTE') palette = data;
+      else if (type === 'tRNS') trns = data;
+      else if (type === 'IDAT') { idat.push(data); idatLen += data.length; }
+      else if (type === 'IEND') break;
+    }
+    if (interlace) throw new Error('interlaced PNG is not supported');
+    const channels = { 0: 1, 2: 3, 3: 1, 4: 2, 6: 4 }[ctype];
+    if (!channels || !width || !height || width * height > 16e6) throw new Error('unsupported PNG');
+    const joined = new Uint8Array(idatLen);
+    let o = 0;
+    for (const part of idat) { joined.set(part, o); o += part.length; }
+    const bitsPP = channels * depth;
+    const rowBytes = Math.ceil((width * bitsPP) / 8);
+    const bpp = Math.max(1, bitsPP >> 3);
+    const raw = inflateRaw(joined, 2, height * (rowBytes + 1));
+    if (raw.length < height * (rowBytes + 1)) throw new Error('PNG data is short');
+    const px = new Uint8Array(height * rowBytes);
+    for (let y = 0; y < height; y++) {
+      const f = raw[y * (rowBytes + 1)];
+      const src = y * (rowBytes + 1) + 1;
+      const dst = y * rowBytes;
+      const up = dst - rowBytes;
+      for (let i = 0; i < rowBytes; i++) {
+        const x = raw[src + i];
+        const a = i >= bpp ? px[dst + i - bpp] : 0;
+        const b = y > 0 ? px[up + i] : 0;
+        const c = i >= bpp && y > 0 ? px[up + i - bpp] : 0;
+        let v;
+        if (f === 0) v = x;
+        else if (f === 1) v = x + a;
+        else if (f === 2) v = x + b;
+        else if (f === 3) v = x + ((a + b) >> 1);
+        else {
+          const p = a + b - c;
+          const pa = Math.abs(p - a), pb = Math.abs(p - b), pc = Math.abs(p - c);
+          v = x + (pa <= pb && pa <= pc ? a : pb <= pc ? b : c);
+        }
+        px[dst + i] = v & 255;
+      }
+    }
+    const rgba = new Uint8Array(width * height * 4);
+    const maxv = (1 << Math.min(depth, 8)) - 1;
+    const sample = (rowStart, idx) => {
+      if (depth === 8) return px[rowStart + idx];
+      if (depth === 16) return px[rowStart + idx * 2];
+      const bit = idx * depth;
+      return (px[rowStart + (bit >> 3)] >> (8 - depth - (bit & 7))) & maxv;
+    };
+    const trnsGray = trns && ctype === 0 && trns.length >= 2 ? (trns[0] << 8) | trns[1] : -1;
+    for (let y = 0; y < height; y++) {
+      const rs = y * rowBytes;
+      for (let x = 0; x < width; x++) {
+        const d = (y * width + x) * 4;
+        if (ctype === 3) {
+          const i = sample(rs, x);
+          const pal = palette ? i * 3 : -1;
+          rgba[d] = pal >= 0 ? palette[pal] : 0;
+          rgba[d + 1] = pal >= 0 ? palette[pal + 1] : 0;
+          rgba[d + 2] = pal >= 0 ? palette[pal + 2] : 0;
+          rgba[d + 3] = trns && i < trns.length ? trns[i] : 255;
+        } else if (ctype === 0 || ctype === 4) {
+          const g = sample(rs, x * channels);
+          const g8 = depth < 8 ? Math.round((g * 255) / maxv) : g;
+          rgba[d] = rgba[d + 1] = rgba[d + 2] = g8;
+          rgba[d + 3] = ctype === 4 ? sample(rs, x * 2 + 1) : (depth <= 8 && g === trnsGray ? 0 : 255);
+        } else {
+          rgba[d] = sample(rs, x * channels);
+          rgba[d + 1] = sample(rs, x * channels + 1);
+          rgba[d + 2] = sample(rs, x * channels + 2);
+          rgba[d + 3] = ctype === 6 ? sample(rs, x * 4 + 3) : 255;
+        }
+      }
+    }
+    return { width, height, rgba };
+  }
+
+  function adler32(u8) {
+    let a = 1, b = 0;
+    for (let i = 0; i < u8.length;) {
+      const end = Math.min(i + 5552, u8.length);
+      for (; i < end; i++) { a += u8[i]; b += a; }
+      a %= 65521;
+      b %= 65521;
+    }
+    return ((b << 16) | a) >>> 0;
+  }
+
+  function pngChunk(type, data) {
+    const out = new Uint8Array(12 + data.length);
+    out[0] = data.length >>> 24; out[1] = data.length >>> 16; out[2] = data.length >>> 8; out[3] = data.length;
+    for (let i = 0; i < 4; i++) out[4 + i] = type.charCodeAt(i);
+    out.set(data, 8);
+    const crc = crc32(out.subarray(4, 8 + data.length));
+    out[8 + data.length] = crc >>> 24; out[9 + data.length] = crc >>> 16; out[10 + data.length] = crc >>> 8; out[11 + data.length] = crc;
+    return out;
+  }
+
+  // 24-bit RGB PNG. mask=false: colours. mask=true: alpha copied into R, G and B.
+  // The data is stored without compression: it is valid PNG, fast to write, and the
+  // LZSS pass of the game archive squeezes the long runs afterwards.
+  function encodeRgbPng(rgba, width, height, mask) {
+    const rb = width * 3;
+    const raw = new Uint8Array(height * (rb + 1));
+    for (let y = 0; y < height; y++) {
+      let o = y * (rb + 1);
+      raw[o++] = 0;
+      let s = y * width * 4;
+      for (let x = 0; x < width; x++, s += 4) {
+        if (mask) {
+          raw[o++] = rgba[s + 3]; raw[o++] = rgba[s + 3]; raw[o++] = rgba[s + 3];
+        } else {
+          raw[o++] = rgba[s]; raw[o++] = rgba[s + 1]; raw[o++] = rgba[s + 2];
+        }
+      }
+    }
+    const blocks = Math.max(1, Math.ceil(raw.length / 65535));
+    const z = new Uint8Array(2 + raw.length + blocks * 5 + 4);
+    z[0] = 0x78; z[1] = 0x01;
+    let zp = 2;
+    for (let b = 0; b < blocks; b++) {
+      const start = b * 65535;
+      const len = Math.min(65535, raw.length - start);
+      z[zp++] = b === blocks - 1 ? 1 : 0;
+      z[zp++] = len & 255; z[zp++] = len >> 8;
+      z[zp++] = ~len & 255; z[zp++] = (~len >> 8) & 255;
+      z.set(raw.subarray(start, start + len), zp);
+      zp += len;
+    }
+    const ad = adler32(raw);
+    z[zp++] = ad >>> 24; z[zp++] = ad >>> 16; z[zp++] = ad >>> 8; z[zp++] = ad;
+    const ihdr = new Uint8Array(13);
+    ihdr[0] = width >>> 24; ihdr[1] = width >>> 16; ihdr[2] = width >>> 8; ihdr[3] = width;
+    ihdr[4] = height >>> 24; ihdr[5] = height >>> 16; ihdr[6] = height >>> 8; ihdr[7] = height;
+    ihdr[8] = 8; ihdr[9] = 2;
+    const parts = [new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), pngChunk('IHDR', ihdr), pngChunk('IDAT', z), pngChunk('IEND', new Uint8Array(0))];
+    const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+    let p = 0;
+    for (const part of parts) { out.set(part, p); p += part.length; }
+    return out;
+  }
+
   function newStats() {
     return {
       entriesSeen: 0, entriesPatched: 0, linesReplaced: 0, linesAdded: 0,
@@ -618,14 +932,44 @@
   /*
    * datFiles: { 'archive name': Uint8Array }
    * patches:  { 'msg1.dat': <parsed jdiff object>, 'end00.end': {...}, ... }
+   * images:   optional { 'front.png': Uint8Array, 'front.anm': Uint8Array, 'th06logo.jpg': ... }
+   *           PNGs are split into colour + alpha-mask PNGs like thcrap does; other files replace the original as they are.
    * Returns { files: { 'archive name': Uint8Array }, report: {...} }.
    * Only archives that actually changed are returned in `files`.
    */
-  function applyEnglish(datFiles, patches, log) {
+  function applyEnglish(datFiles, patches, log, images) {
     const say = log || function () {};
     const wanted = {};
-    for (const k of Object.keys(patches)) wanted[k.toLowerCase()] = patches[k];
-    const report = { archives: [], patched: [], missing: [], notDat: [] };
+    for (const k of Object.keys(patches || {})) wanted[k.toLowerCase()] = patches[k];
+    const pics = {};
+    for (const k of Object.keys(images || {})) pics[k.toLowerCase()] = images[k];
+    const decoded = {};
+    const report = { archives: [], patched: [], missing: [], notDat: [], images: [], imagesMissing: [], imagesFailed: [] };
+    const seenPics = new Set();
+    // Which patch file (if any) belongs to a game file name.
+    const imageFor = (key) => {
+      if (!Object.keys(pics).length) return null;
+      if (/_a\.png$/.test(key)) {
+        if (pics[key]) return { source: key, mode: 'raw' };
+        const base = key.replace(/_a\.png$/, '.png');
+        if (pics[base]) return { source: base, mode: 'mask' };
+        return null;
+      }
+      if (/\.png$/.test(key)) return pics[key] ? { source: key, mode: 'rgb' } : null;
+      return pics[key] ? { source: key, mode: 'raw' } : null;
+    };
+    const buildImage = (pic, e, u8) => {
+      const src = pics[pic.source];
+      if (pic.mode === 'raw') return { bytes: src, kind: 'file' };
+      if (!decoded[pic.source]) decoded[pic.source] = decodePng(src);
+      const img = decoded[pic.source];
+      let dims = img.width + 'x' + img.height;
+      try {
+        const was = pngSize(entryData(u8, e));
+        if (was && (was.width !== img.width || was.height !== img.height)) dims += ' (game file is ' + was.width + 'x' + was.height + ')';
+      } catch (err) { /* the size note is only informational */ }
+      return { bytes: encodeRgbPng(img.rgba, img.width, img.height, pic.mode === 'mask'), kind: pic.mode === 'mask' ? 'alpha mask' : 'colour', dims };
+    };
     const files = {};
     const seen = new Set();
     for (const arcName of Object.keys(datFiles)) {
@@ -659,6 +1003,22 @@
             say('FAILED ' + arcName + ':' + e.name + ': ' + (err && err.message));
           }
         }
+        const pic = imageFor(key);
+        if (pic) {
+          try {
+            const res = buildImage(pic, e, u8);
+            const z = lzss(res.bytes, 12);
+            newEntries.push({ name: e.name, size: res.bytes.length, extra: sumBytes(z), z, touched: true, expectCrc: crc32(res.bytes) });
+            changed = true;
+            seenPics.add(pic.source);
+            report.images.push({ archive: arcName, file: e.name, kind: res.kind, after: res.bytes.length });
+            say('image ' + arcName + ':' + e.name + ' <- ' + pic.source + ' (' + res.kind + (res.dims ? ', ' + res.dims : '') + ')');
+            continue;
+          } catch (err) {
+            report.imagesFailed.push(e.name);
+            say('IMAGE FAILED ' + arcName + ':' + e.name + ': ' + (err && err.message));
+          }
+        }
         newEntries.push({ name: e.name, size: e.size, extra: e.extra, z: entryRaw(u8, e) });
       }
       if (changed) {
@@ -674,8 +1034,7 @@
             if (e.name !== mine.name || e.size !== mine.size) { good = false; break; }
             if (!mine.touched) continue;
             const data = entryData(built, e);
-            const again = lzss(data);
-            good = data.length === mine.size && again.length > 0;
+            good = data.length === mine.size;
             if (good && mine.expectCrc !== undefined && crc32(data) !== mine.expectCrc) good = false;
           }
         } catch (err) {
@@ -687,12 +1046,14 @@
       }
     }
     for (const k of Object.keys(wanted)) if (!seen.has(k) && patcherFor(k)) report.missing.push(k);
+    for (const k of Object.keys(pics)) if (!seenPics.has(k) && !/_a\.png$/.test(k)) report.imagesMissing.push(k);
+    report.imagesUsed = Array.from(seenPics);
     return { files, report };
   }
 
   const api = {
     parsePBG3, entryData, entryRaw, buildPBG3, lzss, unlzss, patchMsg, patchEnd,
-    applyEnglish, toGameText, stripLayout, newStats,
+    applyEnglish, toGameText, stripLayout, newStats, inflateRaw, decodePng, encodeRgbPng, pngSize,
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.AnyTouhouEnglish = api;

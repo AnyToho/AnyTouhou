@@ -31,6 +31,7 @@
   //   record=1        record the JIT cache; a button then saves a Wine-only copy (see saveJitCache)
   //   lazy=1          keep the game's big files (music and so on) in browser storage and read them when the game asks, not in memory (see createLazyFiles); lazybgm=1 means the same
   //   english=0       turn the install-time English text patch (TH06 dialogue and endings) off
+  //   images=0        keep the English text patch but leave the menu and picture translations off (TH06)
   //   lazycache=N     with lazy: MB of recently read blocks kept in memory (default 16)
   //   lazymin=N       with lazy: only files of at least N KB are lazy (default 4096)
   //   glstats=1       count WebGL calls, frame copies and emulated instructions per frame; "[gl]" lines every 5 s (see installGlStats)
@@ -82,6 +83,63 @@
     return ['log', 'drop', 'skip2', 'skip3', 'merge', 'merge0', 'merge2d'].includes(value) ? value : 'merge';
   })();
   const ENGLISH = PAGE_PARAMS.get('english') !== '0'; // install-time English text patch for TH06 (thcrap-bake.js); ?english=0 turns it off
+  const ENGLISH_IMAGES = PAGE_PARAMS.get('images') !== '0'; // menu, HUD and title picture translations; ?images=0 turns them off
+  // Games that have a text and picture handler in thcrap-bake.js. Other games start as they are.
+  const ENGLISH_GAMES = new Set(['th06']);
+  // Old flat layout, used only when thcrap/repos/ is not on the site: these picture and layout files are looked
+  // for in patches/th06-en-img/ first and next to index.html second; a missing file is skipped.
+  const LEGACY_ENGLISH_IMAGE_FILES = [
+    'ascii.png', 'front.png', 'music00.png', 'replay00.png', 'result00.png', 'result02.png', 'result03.png',
+    'select01.png', 'select02.png', 'select03.png', 'select04.png', 'select05.png', 'slpl00b.png', 'slpl01b.png',
+    'staff01.png', 'staff02.png', 'staff03.png', 'ti_bgm.png', 'ti_bossname.png', 'ti_bosstitle.png', 'ti_sttitle.png',
+    'title02.png', 'title03.png', 'title04.png', 'title04s.png', 'th06logo.jpg',
+    'front.anm', 'music01.anm', 'music02.anm', 'replay00.anm', 'result01.anm', 'text.anm',
+    'title01.anm', 'title01s.anm', 'title04.anm', 'title04s.anm',
+  ];
+  const BUILD_ID = '20261211c';
+
+  // Fetches one file of the site as bytes; null when it is not there.
+  async function fetchSiteBytes(url) {
+    try {
+      const reply = await fetch(`${url}${url.includes('?') ? '&' : '?'}v=${BUILD_ID}`);
+      return reply.ok ? new Uint8Array(await reply.arrayBuffer()) : null;
+    } catch { return null; }
+  }
+
+  // The English patch data for one game: thcrap's own folder layout first (thcrap/repos/...), the old flat
+  // files (patches/th06-en.json plus loose pictures) only when that folder is not on the site.
+  async function loadEnglishData(game) {
+    const english = { patches: {}, log: (text) => log(text, 'english') };
+    const found = Dock.thcrapRepos ? await Dock.thcrapRepos.load({ fetchBytes: fetchSiteBytes, game, log: english.log }) : null;
+    if (found && Object.keys(found.patches).length) {
+      english.patches = found.patches;
+      if (ENGLISH_IMAGES && Object.keys(found.images).length) english.images = found.images;
+      else if (!ENGLISH_IMAGES) log('English pictures are off (?images=0).', 'english');
+      english.source = 'thcrap/repos';
+      return english;
+    }
+    log('thcrap/repos/ is not on the site; using the older flat patch files.', 'english');
+    let response = await fetch(`patches/th06-en.json?v=${BUILD_ID}`);
+    if (!response.ok) response = await fetch(`th06-en.json?v=${BUILD_ID}`);
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    english.patches = await response.json();
+    english.source = 'flat files';
+    if (ENGLISH_IMAGES) {
+      const images = {};
+      await Promise.all(LEGACY_ENGLISH_IMAGE_FILES.map(async (name) => {
+        for (const where of ['patches/th06-en-img/', '']) {
+          const bytes = await fetchSiteBytes(`${where}${name}`);
+          if (bytes) { images[name] = bytes; return; }
+        }
+      }));
+      const have = Object.keys(images).length;
+      if (have) english.images = images;
+      log(have ? `English picture files loaded: ${have} of ${LEGACY_ENGLISH_IMAGE_FILES.length}.` : 'No English picture files were found on the site, so menu pictures stay Japanese.', 'english');
+    } else {
+      log('English pictures are off (?images=0).', 'english');
+    }
+    return english;
+  }
   const D3D8WRAP_ZIP = D3D8WRAP ? `d3d8wrap-${D3D8WRAP}.zip` : ''; // overlay: C:/webgl/d3d8.dll (the wrapper), d3d8_real.dll (the original) and C:/d3d8wrap.cfg
   if (AUTOPILOT) document.documentElement.classList.add('blind');
   const ENGINE_BASE = { multiThreadedJit: 'boxedwine', jitLegacy: 'boxedwine-jit-legacy', jitLegacyNoTail: 'boxedwine-jit-legacy-notail', releaseLegacy: 'boxedwine-release-legacy' }[VARIANT] || `boxedwine-${VARIANT}`;
@@ -1073,7 +1131,7 @@
     }
     navigator.serviceWorker?.addEventListener('controllerchange', () => log('Service worker changed', 'page'));
 
-    log('Build 20261211a (Boxedwine 26R2, Wine 11 image)', 'env');
+    log('Build 20261211c (Boxedwine 26R2, Wine 11 image)', 'env');
     log(`Browser: ${navigator.userAgent}`, 'env');
     log(`URL${location.href}; screen ${innerWidth}x${innerHeight} @${devicePixelRatio}x; touch points ${navigator.maxTouchPoints}`, 'env');
     log(`crossOriginIsolated=${window.crossOriginIsolated}; SharedArrayBuffer=${typeof SharedArrayBuffer !== 'undefined'}; `
@@ -2350,16 +2408,17 @@
         : null;
       if (lazy) log('Lazy files are on: big game files stay in browser storage and are read when the game asks for them.', 'memory');
       let english = null;
-      if (ENGLISH) {
+      const englishGame = manifest?.game?.profileId || 'th06';
+      if (!ENGLISH) {
+        log('English patch is off (?english=0).', 'english');
+      } else if (!ENGLISH_GAMES.has(englishGame)) {
+        log(`English patch: no text handler for ${englishGame} yet, so the game stays as it is.`, 'english');
+      } else {
         try {
-          const response = await fetch('patches/th06-en.json?v=20261211a');
-          if (!response.ok) throw new Error(`HTTP ${response.status}`);
-          english = { patches: await response.json(), log: (text) => log(text, 'english') };
+          english = await loadEnglishData(englishGame);
         } catch (error) {
           log(`English patch data could not be loaded (${error.message || error}); the game stays as it is.`, 'english');
         }
-      } else {
-        log('English patch is off (?english=0).', 'english');
       }
       const report = await Dock.installer.loadIntoDrive({
         library, manifest, FS: window.FS, root, onProgress: createProgressView(), lazy, english,
