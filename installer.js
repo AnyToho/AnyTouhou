@@ -511,8 +511,35 @@
   // BoxedWine reads this drive with ordinary file calls, so every file must be in
   // the Emscripten filesystem (in memory) while the game runs.
 
-  async function loadIntoDrive({ library, manifest, FS, root, onProgress, lazy = null }) {
+  async function loadIntoDrive({ library, manifest, FS, root, onProgress, lazy = null, english = null }) {
     const tracker = createTracker('load', manifest.name, onProgress);
+    // english = { patches, log }: the stored game stays untouched; the English text patch is applied
+    // to the copy that goes into the emulator drive (see thcrap-bake.js).
+    const bake = globalThis.AnyTouhouEnglish;
+    const englishOn = Boolean(english && english.patches && bake);
+    const englishLog = (text) => { try { english.log?.(text); } catch { /* logging must never break loading */ } };
+    const englishFound = new Set();
+    const englishSummary = { archives: 0, patchedArchives: 0, patchedFiles: 0, failed: 0 };
+    const isEnglishCandidate = (path) => englishOn && /\.dat$/i.test(path);
+    const applyEnglishTo = (path, bytes) => {
+      if (bytes.length < 16 || bytes[0] !== 0x50 || bytes[1] !== 0x42 || bytes[2] !== 0x47 || bytes[3] !== 0x33) return bytes; // not a PBG3 archive
+      englishSummary.archives++;
+      try {
+        const result = bake.applyEnglish({ [path]: bytes }, english.patches, englishLog);
+        for (const item of result.report.patched) englishFound.add(String(item.file).toLowerCase());
+        const rebuilt = result.files[path];
+        if (rebuilt) {
+          englishSummary.patchedArchives++;
+          englishSummary.patchedFiles += result.report.patched.length;
+          return rebuilt;
+        }
+        if (result.report.archives[0]?.selfCheck === 'failed') englishSummary.failed++;
+      } catch (error) {
+        englishSummary.failed++;
+        englishLog(`English patch failed on ${path}: ${error && error.message ? error.message : error}`);
+      }
+      return bytes;
+    };
     const changed = new Map();
     for (const path of await library.changePaths(manifest.id)) changed.set(path, true);
     const installed = new Set(manifest.files.map((f) => f.path));
@@ -556,7 +583,7 @@
       if (flags?.deleted || flags?.dir) continue;
       if (flags) {
         place(file.path, new Uint8Array((await library.getChange(manifest.id, file.path)).data));
-      } else if (lazyFiles && isLazyCandidate(file, lazy)) {
+      } else if (lazyFiles && isLazyCandidate(file, lazy) && !isEnglishCandidate(file.path)) {
         const full = `${root}/${file.path}`;
         FS.mkdirTree(parentOf(full));
         const blobs = await blobsOf(library, manifest, index, file, () => {
@@ -583,7 +610,7 @@
         if (at !== file.size || Dock.archive.crc32(bytes) !== file.crc) {
           throw new Error(`The stored game is damaged at ${file.path}. Install the zip again.`);
         }
-        place(file.path, bytes);
+        place(file.path, isEnglishCandidate(file.path) ? applyEnglishTo(file.path, bytes) : bytes);
       }
       await breathe();
     }
@@ -595,6 +622,12 @@
       if (flags.deleted && exists(`${root}/${path}`)) {
         try { FS.rmdir(`${root}/${path}`); } catch { /* not an empty folder */ }
       }
+    }
+    if (englishOn) {
+      const wanted = Object.keys(english.patches).map((name) => name.toLowerCase());
+      const missing = wanted.filter((name) => !englishFound.has(name));
+      tracker.report.english = { ...englishSummary, wanted: wanted.length, found: englishFound.size, missing };
+      englishLog(`English patch: ${englishFound.size} of ${wanted.length} text files patched in ${englishSummary.patchedArchives} of ${englishSummary.archives} archive(s)${englishSummary.failed ? `, ${englishSummary.failed} failed` : ''}${missing.length ? `. Not found in the game files: ${missing.join(', ')}` : ''}.`);
     }
     tracker.finish('done');
     return tracker.report;

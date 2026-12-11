@@ -8,7 +8,9 @@
   'use strict';
   const Dock = (globalThis.Dock ||= {});
 
-  const READ_SIZE = 256 * 1024;        // compressed bytes read at a time
+  // Compressed bytes read at a time. A read from a file the user picked can cost tens of milliseconds
+  // however small it is (seen on Android: about 70 ms each), so many small reads were the slow part.
+  const READ_SIZE = 4 * 1024 * 1024;
   const MAX_DIRECTORY = 256 * 1024 * 1024; // a central directory this big is not a game
   const MAX_RATIO = 1032;              // the most deflate can ever expand
 
@@ -392,13 +394,15 @@
         if (record.method === 8 && !globalThis.DecompressionStream) {
           throw new ArchiveError('This browser cannot unzip (no DecompressionStream). Update it, or choose an extracted folder.', { entry: path });
         }
-        const header = await readBytes(blob, record.headerOffset, record.headerOffset + 30, path);
+        // One read for the fixed header and the name: every read has a delay, and this runs once per file.
+        const head = await readBytes(blob, record.headerOffset, record.headerOffset + 30 + record.rawName.length, path);
+        const header = head.subarray(0, 30);
         const view = viewOf(header);
         if (view.getUint32(0, true) !== 0x04034b50) throw new ArchiveError('Its local header is missing or damaged.', { entry: path });
         if (view.getUint16(8, true) !== record.method) throw new ArchiveError('The two zip headers disagree about compression.', { entry: path });
         const nameLength = view.getUint16(26, true);
         const nameStart = record.headerOffset + 30;
-        const localName = await readBytes(blob, nameStart, nameStart + nameLength, path);
+        const localName = nameLength === record.rawName.length ? head.subarray(30) : new Uint8Array(0);
         if (localName.length !== record.rawName.length || localName.some((b, i) => b !== record.rawName[i])) {
           throw new ArchiveError('The two zip headers disagree about the name.', { entry: path });
         }
@@ -415,12 +419,22 @@
         let position = this.dataStart;
         const end = position + this.packedSize;
         let readError = null;
+        let ahead = null; // the next read, started while the current piece is being unpacked
+        const startRead = (from) => {
+          if (from >= end) return null;
+          const stop = Math.min(end, from + READ_SIZE);
+          const promise = readBytes(blob, from, stop, path);
+          promise.catch(() => {}); // a failure is reported when the read is used
+          return { promise, stop };
+        };
         const readNext = async () => {
           const started = now();
-          const stop = Math.min(end, position + READ_SIZE);
           try {
-            const bytes = await readBytes(blob, position, stop, path);
-            position = stop;
+            const current = ahead || startRead(position);
+            ahead = null;
+            const bytes = await current.promise;
+            position = current.stop;
+            ahead = startRead(position);
             return bytes;
           } catch (error) {
             readError = error;

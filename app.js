@@ -30,6 +30,7 @@
   //   autopilot=1     hide the picture and play by itself (menus, then shooting and moving about) for autominutes=N minutes (default 4) after autowait=N seconds (default 45); for recording the JIT cache without watching
   //   record=1        record the JIT cache; a button then saves a Wine-only copy (see saveJitCache)
   //   lazy=1          keep the game's big files (music and so on) in browser storage and read them when the game asks, not in memory (see createLazyFiles); lazybgm=1 means the same
+  //   english=0       turn the install-time English text patch (TH06 dialogue and endings) off
   //   lazycache=N     with lazy: MB of recently read blocks kept in memory (default 16)
   //   lazymin=N       with lazy: only files of at least N KB are lazy (default 4096)
   //   glstats=1       count WebGL calls, frame copies and emulated instructions per frame; "[gl]" lines every 5 s (see installGlStats)
@@ -80,6 +81,7 @@
     if (['off', 'none', '0'].includes(value)) return '';
     return ['log', 'drop', 'skip2', 'skip3', 'merge', 'merge0', 'merge2d'].includes(value) ? value : 'merge';
   })();
+  const ENGLISH = PAGE_PARAMS.get('english') !== '0'; // install-time English text patch for TH06 (thcrap-bake.js); ?english=0 turns it off
   const D3D8WRAP_ZIP = D3D8WRAP ? `d3d8wrap-${D3D8WRAP}.zip` : ''; // overlay: C:/webgl/d3d8.dll (the wrapper), d3d8_real.dll (the original) and C:/d3d8wrap.cfg
   if (AUTOPILOT) document.documentElement.classList.add('blind');
   const ENGINE_BASE = { multiThreadedJit: 'boxedwine', jitLegacy: 'boxedwine-jit-legacy', jitLegacyNoTail: 'boxedwine-jit-legacy-notail', releaseLegacy: 'boxedwine-release-legacy' }[VARIANT] || `boxedwine-${VARIANT}`;
@@ -1071,7 +1073,7 @@
     }
     navigator.serviceWorker?.addEventListener('controllerchange', () => log('Service worker changed', 'page'));
 
-    log('Build 20261210c (Boxedwine 26R2, Wine 11 image)', 'env');
+    log('Build 20261211a (Boxedwine 26R2, Wine 11 image)', 'env');
     log(`Browser: ${navigator.userAgent}`, 'env');
     log(`URL${location.href}; screen ${innerWidth}x${innerHeight} @${devicePixelRatio}x; touch points ${navigator.maxTouchPoints}`, 'env');
     log(`crossOriginIsolated=${window.crossOriginIsolated}; SharedArrayBuffer=${typeof SharedArrayBuffer !== 'undefined'}; `
@@ -2347,8 +2349,20 @@
         }
         : null;
       if (lazy) log('Lazy files are on: big game files stay in browser storage and are read when the game asks for them.', 'memory');
+      let english = null;
+      if (ENGLISH) {
+        try {
+          const response = await fetch('patches/th06-en.json?v=20261211a');
+          if (!response.ok) throw new Error(`HTTP ${response.status}`);
+          english = { patches: await response.json(), log: (text) => log(text, 'english') };
+        } catch (error) {
+          log(`English patch data could not be loaded (${error.message || error}); the game stays as it is.`, 'english');
+        }
+      } else {
+        log('English patch is off (?english=0).', 'english');
+      }
       const report = await Dock.installer.loadIntoDrive({
-        library, manifest, FS: window.FS, root, onProgress: createProgressView(), lazy,
+        library, manifest, FS: window.FS, root, onProgress: createProgressView(), lazy, english,
       });
       journal.clear(); // loading finished, so there is nothing to report next time
       log(`Game loaded and checked in the emulator drive (${JSON.stringify(report.phaseMs)} ms).`, 'install');
