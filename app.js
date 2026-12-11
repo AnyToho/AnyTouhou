@@ -32,7 +32,7 @@
   //   lazy=1          keep the game's big files (music and so on) in browser storage and read them when the game asks, not in memory (see createLazyFiles); lazybgm=1 means the same
   //   english=0       turn the install-time English text patch (TH06 dialogue and endings) off
   //   images=0        keep the English text patch but leave the menu and picture translations off (TH06)
-  //   hold=N          touch controls: a key stays down at least N ms (default 50; 110 was the old value)
+  //   hold=N          touch controls: a key stays down at least N ms (default 30; 110 was the old value)
   //   lazycache=N     with lazy: MB of recently read blocks kept in memory (default 16)
   //   lazymin=N       with lazy: only files of at least N KB are lazy (default 4096)
   //   glstats=1       count WebGL calls, frame copies and emulated instructions per frame; "[gl]" lines every 5 s (see installGlStats)
@@ -1826,8 +1826,8 @@
   };
   // How long a key stays down at least. The game reads the keyboard once per frame, so a tap shorter than a frame
   // could be missed. 110 ms (the old value) made a third of all stick taps move the ship about 7 frames too far;
-  // ?hold=NN sets it in milliseconds (the default is 50).
-  const MIN_HOLD_MS = (() => { const v = Number(PAGE_PARAMS.get('hold')); return Number.isFinite(v) && v >= 0 && v <= 300 && PAGE_PARAMS.get('hold') !== null && PAGE_PARAMS.get('hold') !== '' ? v : 50; })();
+  // ?hold=NN sets it in milliseconds (the default is 30).
+  const MIN_HOLD_MS = (() => { const v = Number(PAGE_PARAMS.get('hold')); return Number.isFinite(v) && v >= 0 && v <= 300 && PAGE_PARAMS.get('hold') !== null && PAGE_PARAMS.get('hold') !== '' ? v : 30; })();
 
   const holders = new Map(); // code -> Set of whatever is holding that key
   const downAt = new Map();  // codes the game currently sees as pressed
