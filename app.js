@@ -32,6 +32,7 @@
   //   lazy=1          keep the game's big files (music and so on) in browser storage and read them when the game asks, not in memory (see createLazyFiles); lazybgm=1 means the same
   //   english=0       turn the install-time English text patch (TH06 dialogue and endings) off
   //   images=0        keep the English text patch but leave the menu and picture translations off (TH06)
+  //   hold=N          touch controls: a key stays down at least N ms (default 50; 110 was the old value)
   //   lazycache=N     with lazy: MB of recently read blocks kept in memory (default 16)
   //   lazymin=N       with lazy: only files of at least N KB are lazy (default 4096)
   //   glstats=1       count WebGL calls, frame copies and emulated instructions per frame; "[gl]" lines every 5 s (see installGlStats)
@@ -96,7 +97,7 @@
     'front.anm', 'music01.anm', 'music02.anm', 'replay00.anm', 'result01.anm', 'text.anm',
     'title01.anm', 'title01s.anm', 'title04.anm', 'title04s.anm',
   ];
-  const BUILD_ID = '20261211d';
+  const BUILD_ID = '20261211e';
 
   // Fetches one file of the site as bytes; null when it is not there.
   async function fetchSiteBytes(url) {
@@ -1099,7 +1100,11 @@
     // What the person does. Pointer movement is left out: it would bury everything else.
     const nameOf = (el) => el?.id ? `#${el.id}` : (el?.tagName || String(el)).toLowerCase();
     for (const type of ['pointerdown', 'pointerup', 'pointercancel']) {
-      window.addEventListener(type, (e) => log(`${type} ${e.pointerType} #${e.pointerId} on ${nameOf(e.target)} at ${Math.round(e.clientX)},${Math.round(e.clientY)}`, 'input'), true);
+      window.addEventListener(type, (e) => {
+        // How long the page sat on the touch before it could look at it: a busy page delays every control.
+        const late = performance.now() - e.timeStamp;
+        log(`${type} ${e.pointerType} #${e.pointerId} on ${nameOf(e.target)} at ${Math.round(e.clientX)},${Math.round(e.clientY)}${late >= 25 && late < 60000 ? ` (handled ${Math.round(late)} ms late)` : ''}`, 'input');
+      }, true);
     }
     for (const type of ['keydown', 'keyup']) {
       window.addEventListener(type, (e) => {
@@ -1131,7 +1136,7 @@
     }
     navigator.serviceWorker?.addEventListener('controllerchange', () => log('Service worker changed', 'page'));
 
-    log('Build 20261211d (Boxedwine 26R2, Wine 11 image)', 'env');
+    log('Build 20261211e (Boxedwine 26R2, Wine 11 image)', 'env');
     log(`Browser: ${navigator.userAgent}`, 'env');
     log(`URL${location.href}; screen ${innerWidth}x${innerHeight} @${devicePixelRatio}x; touch points ${navigator.maxTouchPoints}`, 'env');
     log(`crossOriginIsolated=${window.crossOriginIsolated}; SharedArrayBuffer=${typeof SharedArrayBuffer !== 'undefined'}; `
@@ -1819,7 +1824,10 @@
     KeyZ: ['z', 90], KeyX: ['x', 88], KeyC: ['c', 67],
     ShiftLeft: ['Shift', 16, 1], Escape: ['Escape', 27],
   };
-  const MIN_HOLD_MS = 110; // a very quick tap must still be seen by the game (it reads the keyboard once per frame, and heavy frames take 50-100 ms)
+  // How long a key stays down at least. The game reads the keyboard once per frame, so a tap shorter than a frame
+  // could be missed. 110 ms (the old value) made a third of all stick taps move the ship about 7 frames too far;
+  // ?hold=NN sets it in milliseconds (the default is 50).
+  const MIN_HOLD_MS = (() => { const v = Number(PAGE_PARAMS.get('hold')); return Number.isFinite(v) && v >= 0 && v <= 300 && PAGE_PARAMS.get('hold') !== null && PAGE_PARAMS.get('hold') !== '' ? v : 50; })();
 
   const holders = new Map(); // code -> Set of whatever is holding that key
   const downAt = new Map();  // codes the game currently sees as pressed
