@@ -33,7 +33,18 @@ body::before {
   height: 100vh;
   height: 100lvh;
   z-index: -1;
-  background: linear-gradient(rgba(0, 0, 0, .5), rgba(0, 0, 0, .5)), url("bg.jpg?v=2") center / cover no-repeat;
+  background: linear-gradient(rgba(0, 0, 0, .5), rgba(0, 0, 0, .5)), url("bg.jpg?v=2") center 25% / cover no-repeat;
+}
+/* Upright and squarish screens would crop the girls off the sides, so there the picture is
+   1.5 screens wide at the bottom (all three stay in view) and fades into plain sky above. */
+@media (max-aspect-ratio: 5/4) {
+  body::before {
+    background:
+      linear-gradient(rgba(0, 0, 0, .5), rgba(0, 0, 0, .5)),
+      linear-gradient(#5abefe calc(100% - 82vw), transparent calc(100% - 74vw)),
+      url("bg.jpg?v=2") 60% bottom / 150% auto no-repeat,
+      #5abefe;
+  }
 }
 /* html holds the fallback colour, so the body's own does not cover the picture. */
 html { background: var(--bg); }
