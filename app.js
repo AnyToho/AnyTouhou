@@ -83,6 +83,8 @@
     if (['off', 'none', '0'].includes(value)) return '';
     return ['log', 'drop', 'skip2', 'skip3', 'merge', 'merge0', 'merge2d'].includes(value) ? value : 'merge';
   })();
+  // breaks=1: record what stops the merge wrapper from bundling draws, and keep every log line.
+  const BREAKS = PAGE_PARAMS.get('breaks') === '1' && D3D8WRAP === 'merge';
   const ENGLISH = PAGE_PARAMS.get('english') !== '0'; // install-time English text patch for TH06 (thcrap-bake.js); ?english=0 turns it off
   const ENGLISH_IMAGES = PAGE_PARAMS.get('images') !== '0'; // menu, HUD and title picture translations; ?images=0 turns them off
   // Games that have a text and picture handler in thcrap-bake.js. Other games start as they are.
@@ -97,7 +99,7 @@
     'front.anm', 'music01.anm', 'music02.anm', 'replay00.anm', 'result01.anm', 'text.anm',
     'title01.anm', 'title01s.anm', 'title04.anm', 'title04s.anm',
   ];
-  const BUILD_ID = '20261214i';
+  const BUILD_ID = '20261214j';
 
   // Fetches one file of the site as bytes; null when it is not there.
   async function fetchSiteBytes(url) {
@@ -141,7 +143,7 @@
     }
     return english;
   }
-  const D3D8WRAP_ZIP = D3D8WRAP ? `d3d8wrap-${D3D8WRAP}.zip` : ''; // overlay: C:/webgl/d3d8.dll (the wrapper), d3d8_real.dll (the original) and C:/d3d8wrap.cfg
+  const D3D8WRAP_ZIP = D3D8WRAP ? `d3d8wrap-${BREAKS ? 'breaks' : D3D8WRAP}.zip` : ''; // overlay: C:/webgl/d3d8.dll (the wrapper), d3d8_real.dll (the original) and C:/d3d8wrap.cfg
   if (AUTOPILOT) document.documentElement.classList.add('blind');
   const ENGINE_BASE = { multiThreadedJit: 'boxedwine', jitLegacy: 'boxedwine-jit-legacy', jitLegacyNoTail: 'boxedwine-jit-legacy-notail', releaseLegacy: 'boxedwine-release-legacy' }[VARIANT] || `boxedwine-${VARIANT}`;
   const ENGINE_JS = `${ENGINE_BASE}.js`;
@@ -805,7 +807,7 @@
     // run out of the log. Identical engine lines (and register dumps) stop being logged after a
     // few copies.
     // [d3d8wrap] report lines repeat with the same values on purpose (a few per 5 s), so they are always kept.
-    if ((category === 'engine' || category === 'engine-err' || category === 'console.error') && !text.includes('[d3d8wrap]')) {
+    if (!BREAKS && (category === 'engine' || category === 'engine-err' || category === 'console.error') && !text.includes('[d3d8wrap]')) {
       const key = /^[0-9A-F]{8} EAX=/.test(text) ? 'register dump' : text;
       const count = (repeats.get(key) || 0) + 1;
       repeats.set(key, count);
@@ -821,7 +823,7 @@
     const line = `${stamp} [${category}] ${text}`;
     entries.push(line);
     // Trimmed in batches: removing one old line at a time is slow. The first LOG_HEAD lines stay.
-    if (entries.length > LOG_MAX + 2000) {
+    if (!BREAKS && entries.length > LOG_MAX + 2000) {
       const drop = entries.length - LOG_MAX;
       entries.splice(LOG_HEAD, drop, `──────── ${drop} older lines left out here ────────`);
     }
@@ -993,12 +995,57 @@
     memTimer = setInterval(() => { try { memorySample(false); } catch (error) { /* a failed sample is skipped */ } }, 2000);
   }
 
+  // With breaks=1 every line is also appended to IndexedDB, so a crash keeps the whole log (same tab).
+  let fullDb = null;      // open once the earlier lines are back
+  let fullSaved = 0;      // entries already in the database
+  const fullSession = () => {
+    let id = sessionStorage.getItem('anytouhou-log-session');
+    if (!id) { id = `${Date.now()}-${Math.random()}`; sessionStorage.setItem('anytouhou-log-session', id); }
+    return id;
+  };
+  function startFullLog(restoredCount) {
+    const request = indexedDB.open('anytouhou-fulllog', 1);
+    request.onupgradeneeded = () => request.result.createObjectStore('chunks', { autoIncrement: true });
+    request.onerror = () => log('Full log storage is not available; only the short backup is kept.', 'storage');
+    request.onsuccess = () => {
+      const db = request.result;
+      const session = fullSession();
+      const old = [];
+      const tx = db.transaction('chunks', 'readwrite');
+      tx.objectStore('chunks').openCursor().onsuccess = (e) => {
+        const cursor = e.target.result;
+        if (!cursor) return;
+        if (cursor.value.session === session) old.push(cursor.value.text); else cursor.delete();
+        cursor.continue();
+      };
+      tx.oncomplete = () => {
+        if (old.length) {
+          const lines = old.join('\n').split('\n');
+          // the database has everything the short backup had, and more
+          entries.splice(0, restoredCount, ...lines, '──────── page loaded again ────────');
+          fullSaved = lines.length;
+        }
+        fullDb = db;
+        storeLog();
+      };
+    };
+  }
+  function appendFullLog() {
+    if (!fullDb || entries.length <= fullSaved) return;
+    try {
+      fullDb.transaction('chunks', 'readwrite').objectStore('chunks')
+        .add({ session: fullSession(), text: entries.slice(fullSaved).join('\n') });
+      fullSaved = entries.length;
+    } catch { /* full or blocked */ }
+  }
+
   // The start and the tail survive "Stop and reload" and most crashes (same tab only).
   const STORE_HEAD = 200;
   const STORE_TAIL = 3000;
   function storeLog() {
     clearTimeout(storeTimer);
     storeTimer = null;
+    appendFullLog();
     const kept = entries.length <= STORE_HEAD + STORE_TAIL ? entries : [...entries.slice(0, STORE_HEAD),
       `──────── ${entries.length - STORE_HEAD - STORE_TAIL} lines left out of the backup here ────────`,
       ...entries.slice(-STORE_TAIL)];
@@ -1017,6 +1064,7 @@
     try {
       const previous = sessionStorage.getItem(LOG_KEY);
       if (previous) entries.push(...previous.split('\n'), '──────── page loaded again ────────');
+      if (BREAKS) startFullLog(entries.length);
     } catch { /* storage blocked */ }
 
     for (const level of ['log', 'info', 'warn', 'error', 'debug', 'trace']) {
@@ -1143,7 +1191,7 @@
     }
     navigator.serviceWorker?.addEventListener('controllerchange', () => log('Service worker changed', 'page'));
 
-    log('Build 20261214i (Boxedwine 26R2, Wine 11 image)', 'env');
+    log('Build 20261214j (Boxedwine 26R2, Wine 11 image)', 'env');
     log(`Browser: ${navigator.userAgent}`, 'env');
     log(`URL${location.href}; screen ${innerWidth}x${innerHeight} @${devicePixelRatio}x; touch points ${navigator.maxTouchPoints}`, 'env');
     log(`crossOriginIsolated=${window.crossOriginIsolated}; SharedArrayBuffer=${typeof SharedArrayBuffer !== 'undefined'}; `
@@ -1171,6 +1219,8 @@
     });
     $('log-clear').addEventListener('click', () => {
       entries.length = 0;
+      fullSaved = 0;
+      fullDb?.transaction('chunks', 'readwrite').objectStore('chunks').clear();
       unshown = false;
       $('log-view').value = '';
       storeLog();
