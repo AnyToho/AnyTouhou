@@ -100,7 +100,7 @@
     'front.anm', 'music01.anm', 'music02.anm', 'replay00.anm', 'result01.anm', 'text.anm',
     'title01.anm', 'title01s.anm', 'title04.anm', 'title04s.anm',
   ];
-  const BUILD_ID = '20261214m';
+  const BUILD_ID = '20261214n';
 
   // Fetches one file of the site as bytes; null when it is not there.
   async function fetchSiteBytes(url) {
@@ -834,6 +834,7 @@
     // Updates are batched: the engine can print thousands of lines quickly.
     flushTimer ||= setTimeout(flushLog, 1000);
     storeTimer ||= setTimeout(storeLog, 5000);
+    fullTimer ||= setTimeout(appendFullLog, 1000);
   }
 
   function flushLog() {
@@ -1005,6 +1006,7 @@
   let fullDb = null;      // open once the earlier lines are back
   let fullSaved = 0;      // entries already in the database
   let earlierLog = null;  // Blob: what earlier tabs logged
+  let fullTimer = null;   // new lines reach the database within a second, ahead of the slower backup
   const fullSession = () => {
     let id = sessionStorage.getItem('anytouhou-log-session');
     if (!id) { id = `${Date.now()}-${Math.random()}`; sessionStorage.setItem('anytouhou-log-session', id); }
@@ -1058,6 +1060,8 @@
     };
   }
   function appendFullLog() {
+    clearTimeout(fullTimer);
+    fullTimer = null;
     if (!fullDb || entries.length <= fullSaved) return;
     try {
       fullDb.transaction('chunks', 'readwrite').objectStore('chunks')
@@ -1229,7 +1233,7 @@
     }
     navigator.serviceWorker?.addEventListener('controllerchange', () => log('Service worker changed', 'page'));
 
-    log('Build 20261214m (Boxedwine 26R2, Wine 11 image)', 'env');
+    log('Build 20261214n (Boxedwine 26R2, Wine 11 image)', 'env');
     log(`Browser: ${navigator.userAgent}`, 'env');
     log(`URL${location.href}; screen ${innerWidth}x${innerHeight} @${devicePixelRatio}x; touch points ${navigator.maxTouchPoints}`, 'env');
     log(`crossOriginIsolated=${window.crossOriginIsolated}; SharedArrayBuffer=${typeof SharedArrayBuffer !== 'undefined'}; `
