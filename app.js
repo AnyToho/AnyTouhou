@@ -97,7 +97,7 @@
     'front.anm', 'music01.anm', 'music02.anm', 'replay00.anm', 'result01.anm', 'text.anm',
     'title01.anm', 'title01s.anm', 'title04.anm', 'title04s.anm',
   ];
-  const BUILD_ID = '20261211e';
+  const BUILD_ID = '20261214a';
 
   // Fetches one file of the site as bytes; null when it is not there.
   async function fetchSiteBytes(url) {
@@ -1136,7 +1136,7 @@
     }
     navigator.serviceWorker?.addEventListener('controllerchange', () => log('Service worker changed', 'page'));
 
-    log('Build 20261211e (Boxedwine 26R2, Wine 11 image)', 'env');
+    log('Build 20261214a (Boxedwine 26R2, Wine 11 image)', 'env');
     log(`Browser: ${navigator.userAgent}`, 'env');
     log(`URL${location.href}; screen ${innerWidth}x${innerHeight} @${devicePixelRatio}x; touch points ${navigator.maxTouchPoints}`, 'env');
     log(`crossOriginIsolated=${window.crossOriginIsolated}; SharedArrayBuffer=${typeof SharedArrayBuffer !== 'undefined'}; `
@@ -1952,13 +1952,17 @@
 
   // Tracks each finger separately. The end of a touch is also watched on the window,
   // in case the control itself never hears about it.
-  function onPointers(element, { down, move, up }) {
+  // With `backup`, touch events stand in for a press that never arrived as a pointer
+  // event: iPad Safari has lost some (only the pointerup showed up in the log).
+  function onPointers(element, { down, move, up, backup = true }) {
     const active = new Set();
     const end = (e) => { if (active.delete(e.pointerId)) up?.(e); };
+    const unmatched = []; // pointerdowns that have not had their touchstart yet
 
     element.addEventListener('pointerdown', (e) => {
       if (editing || (e.pointerType === 'mouse' && e.button !== 0)) return;
       e.preventDefault();
+      if (e.pointerType === 'touch') unmatched.push({ x: e.clientX, y: e.clientY, time: performance.now() });
       active.add(e.pointerId);
       try { element.setPointerCapture(e.pointerId); } catch { /* pointer already gone */ }
       down?.(e);
@@ -1972,6 +1976,34 @@
     element.addEventListener('lostpointercapture', end);
     for (const type of ['pointerup', 'pointercancel']) window.addEventListener(type, end, true);
     fingerResets.push(() => active.clear());
+    if (!backup) return;
+
+    // Safari sends pointerdown just before touchstart, so a touchstart with no
+    // pointerdown at the same spot means that press was lost.
+    const stand = new Set(); // touch identifiers we are standing in for
+    const asPointer = (t) => ({ pointerId: `touch-${t.identifier}`, pointerType: 'touch', clientX: t.clientX, clientY: t.clientY });
+    element.addEventListener('touchstart', (e) => {
+      if (editing) return;
+      const now = performance.now();
+      for (const t of e.changedTouches) {
+        while (unmatched.length && now - unmatched[0].time > 1000) unmatched.shift();
+        const i = unmatched.findIndex((p) => Math.hypot(p.x - t.clientX, p.y - t.clientY) < 3);
+        if (i >= 0) { unmatched.splice(i, 1); continue; }
+        const stood = asPointer(t);
+        stand.add(t.identifier);
+        active.add(stood.pointerId);
+        log(`Backup press on #${element.id}: touchstart came without pointerdown`, 'input');
+        down?.(stood);
+      }
+    }, { passive: true });
+    element.addEventListener('touchmove', (e) => {
+      for (const t of e.changedTouches) if (stand.has(t.identifier)) move?.(asPointer(t));
+    }, { passive: true });
+    for (const type of ['touchend', 'touchcancel']) {
+      window.addEventListener(type, (e) => {
+        for (const t of e.changedTouches) if (stand.delete(t.identifier)) end(asPointer(t));
+      }, { capture: true, passive: true });
+    }
   }
 
   function setupJoystick() {
@@ -2084,6 +2116,7 @@
     for (const [id, code] of [['auto-fire', 'KeyZ'], ['focus-lock', 'ShiftLeft']]) {
       const toggle = $(id);
       onPointers(toggle, {
+        backup: false, // a press counted twice would switch it straight back
         down: () => {
           const on = toggle.getAttribute('aria-pressed') !== 'true';
           toggle.setAttribute('aria-pressed', String(on));
