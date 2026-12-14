@@ -97,7 +97,7 @@
     'front.anm', 'music01.anm', 'music02.anm', 'replay00.anm', 'result01.anm', 'text.anm',
     'title01.anm', 'title01s.anm', 'title04.anm', 'title04s.anm',
   ];
-  const BUILD_ID = '20261214a';
+  const BUILD_ID = '20261214b';
 
   // Fetches one file of the site as bytes; null when it is not there.
   async function fetchSiteBytes(url) {
@@ -1136,7 +1136,7 @@
     }
     navigator.serviceWorker?.addEventListener('controllerchange', () => log('Service worker changed', 'page'));
 
-    log('Build 20261214a (Boxedwine 26R2, Wine 11 image)', 'env');
+    log('Build 20261214b (Boxedwine 26R2, Wine 11 image)', 'env');
     log(`Browser: ${navigator.userAgent}`, 'env');
     log(`URL${location.href}; screen ${innerWidth}x${innerHeight} @${devicePixelRatio}x; touch points ${navigator.maxTouchPoints}`, 'env');
     log(`crossOriginIsolated=${window.crossOriginIsolated}; SharedArrayBuffer=${typeof SharedArrayBuffer !== 'undefined'}; `
@@ -1158,7 +1158,7 @@
     $('log-download').addEventListener('click', () => {
       const link = document.createElement('a');
       link.href = URL.createObjectURL(new Blob([entries.join('\n')], { type: 'text/plain' }));
-      link.download = 'danmaku-dock-log.txt';
+      link.download = 'anytouhou-log.txt';
       link.click();
       setTimeout(() => URL.revokeObjectURL(link.href), 30000);
     });
