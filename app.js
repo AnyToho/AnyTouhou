@@ -81,8 +81,9 @@
   const D3D8WRAP = (() => { // Direct3D 8 wrapper in front of the emulator's d3d8.dll: merge is the default; d3d8wrap=off starts without it
     const value = PAGE_PARAMS.get('d3d8wrap');
     if (['off', 'none', '0'].includes(value)) return '';
-    return ['log', 'drop', 'skip2', 'skip3', 'merge', 'merge0', 'merge2d'].includes(value) ? value : 'merge';
+    return ['log', 'drop', 'skip2', 'skip3', 'merge', 'merge0', 'merge2d', 'adaptive'].includes(value) ? value : 'merge';
   })();
+  // adaptive: a test layer above the merge wrapper that also reorders draws where the picture cannot change (d3d8adaptive/).
   // breaks=1: record what stops the merge wrapper from bundling draws, and keep every log line.
   const BREAKS = PAGE_PARAMS.get('breaks') === '1' && D3D8WRAP === 'merge';
   const ENGLISH = PAGE_PARAMS.get('english') !== '0'; // install-time English text patch for TH06 (thcrap-bake.js); ?english=0 turns it off
@@ -99,7 +100,7 @@
     'front.anm', 'music01.anm', 'music02.anm', 'replay00.anm', 'result01.anm', 'text.anm',
     'title01.anm', 'title01s.anm', 'title04.anm', 'title04s.anm',
   ];
-  const BUILD_ID = '20261214j';
+  const BUILD_ID = '20261214k';
 
   // Fetches one file of the site as bytes; null when it is not there.
   async function fetchSiteBytes(url) {
@@ -1191,7 +1192,7 @@
     }
     navigator.serviceWorker?.addEventListener('controllerchange', () => log('Service worker changed', 'page'));
 
-    log('Build 20261214j (Boxedwine 26R2, Wine 11 image)', 'env');
+    log('Build 20261214k (Boxedwine 26R2, Wine 11 image)', 'env');
     log(`Browser: ${navigator.userAgent}`, 'env');
     log(`URL${location.href}; screen ${innerWidth}x${innerHeight} @${devicePixelRatio}x; touch points ${navigator.maxTouchPoints}`, 'env');
     log(`crossOriginIsolated=${window.crossOriginIsolated}; SharedArrayBuffer=${typeof SharedArrayBuffer !== 'undefined'}; `
