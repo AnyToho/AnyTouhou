@@ -47,6 +47,7 @@ body::before {
   }
 }
 /* html holds the fallback colour, so the body's own does not cover the picture. */
+body.running::before { display: none; }
 html { background: var(--bg); }
 body { background: transparent; }
 

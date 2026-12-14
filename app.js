@@ -97,7 +97,7 @@
     'front.anm', 'music01.anm', 'music02.anm', 'replay00.anm', 'result01.anm', 'text.anm',
     'title01.anm', 'title01s.anm', 'title04.anm', 'title04s.anm',
   ];
-  const BUILD_ID = '20261214h';
+  const BUILD_ID = '20261214i';
 
   // Fetches one file of the site as bytes; null when it is not there.
   async function fetchSiteBytes(url) {
@@ -993,11 +993,16 @@
     memTimer = setInterval(() => { try { memorySample(false); } catch (error) { /* a failed sample is skipped */ } }, 2000);
   }
 
-  // The tail survives "Stop and reload" and most crashes (same tab only).
+  // The start and the tail survive "Stop and reload" and most crashes (same tab only).
+  const STORE_HEAD = 200;
+  const STORE_TAIL = 3000;
   function storeLog() {
     clearTimeout(storeTimer);
     storeTimer = null;
-    try { sessionStorage.setItem(LOG_KEY, entries.slice(-800).join('\n')); } catch { /* full or blocked */ }
+    const kept = entries.length <= STORE_HEAD + STORE_TAIL ? entries : [...entries.slice(0, STORE_HEAD),
+      `──────── ${entries.length - STORE_HEAD - STORE_TAIL} lines left out of the backup here ────────`,
+      ...entries.slice(-STORE_TAIL)];
+    try { sessionStorage.setItem(LOG_KEY, kept.join('\n')); } catch { /* full or blocked */ }
   }
 
   const engineHooks = {};
@@ -1129,6 +1134,8 @@
     }
     window.addEventListener('pagehide', storeLog);
     window.addEventListener('resize', () => log(`resize ${innerWidth}x${innerHeight}`, 'page'));
+    // Turning the screen can crash a tight page, so save at once (after the lines above are added).
+    for (const type of ['orientationchange', 'resize']) window.addEventListener(type, storeLog);
     document.addEventListener('visibilitychange', () => log(`visibility ${document.visibilityState}`, 'page'));
     document.addEventListener('fullscreenchange', () => log(`fullscreen ${Boolean(document.fullscreenElement)}`, 'page'));
     for (const type of ['webglcontextlost', 'webglcontextrestored', 'webglcontextcreationerror']) {
@@ -1136,7 +1143,7 @@
     }
     navigator.serviceWorker?.addEventListener('controllerchange', () => log('Service worker changed', 'page'));
 
-    log('Build 20261214h (Boxedwine 26R2, Wine 11 image)', 'env');
+    log('Build 20261214i (Boxedwine 26R2, Wine 11 image)', 'env');
     log(`Browser: ${navigator.userAgent}`, 'env');
     log(`URL${location.href}; screen ${innerWidth}x${innerHeight} @${devicePixelRatio}x; touch points ${navigator.maxTouchPoints}`, 'env');
     log(`crossOriginIsolated=${window.crossOriginIsolated}; SharedArrayBuffer=${typeof SharedArrayBuffer !== 'undefined'}; `
@@ -1834,6 +1841,7 @@
   const releases = new Map();
 
   function sendKey(type, code) {
+    if (code === 'Escape' && type === 'keydown') setTimeout(storeLog, 0); // pausing: save the log now
     const [key, keyCode, location = 0] = KEYS[code];
     const event = new KeyboardEvent(type, {
       key, code, location, bubbles: true, cancelable: true,
@@ -2388,6 +2396,7 @@
 
     saveSettings();
     started = true;
+    document.body.classList.add('running'); // drops the background picture to save memory
     lockSetup();
     showSaved();
     let engineTouched = false; // after this, only a reload gives a clean start
@@ -2410,6 +2419,7 @@
         setStatus('Installed and verified. Reloading to free memory…');
         storeLog();
         started = false;
+        document.body.classList.remove('running');
         location.reload();
         return;
       }
