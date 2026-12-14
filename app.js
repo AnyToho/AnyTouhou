@@ -100,7 +100,7 @@
     'front.anm', 'music01.anm', 'music02.anm', 'replay00.anm', 'result01.anm', 'text.anm',
     'title01.anm', 'title01s.anm', 'title04.anm', 'title04s.anm',
   ];
-  const BUILD_ID = '20261214l';
+  const BUILD_ID = '20261214m';
 
   // Fetches one file of the site as bytes; null when it is not there.
   async function fetchSiteBytes(url) {
@@ -170,7 +170,7 @@
   const REPORT_KEY = 'anytouhou-last-report';
   const NOTICE_KEY = 'anytouhou-notice';
   const LOCK_NAME = 'anytouhou-library';
-  const SAVE_EVERY_MS = 3000;
+  const SAVE_EVERY_MS = 1500;
   const LOG_KEY = 'danmaku-dock-log';
   const LOG_MAX = 20000;        // lines kept for Copy and Download
   const LOG_HEAD = 4000;        // the first lines are never trimmed, so the start of a run survives
@@ -825,8 +825,10 @@
     entries.push(line);
     // Trimmed in batches: removing one old line at a time is slow. The first LOG_HEAD lines stay.
     if (!BREAKS && entries.length > LOG_MAX + 2000) {
+      appendFullLog(); // store them before they are trimmed from memory
       const drop = entries.length - LOG_MAX;
       entries.splice(LOG_HEAD, drop, `──────── ${drop} older lines left out here ────────`);
+      if (fullDb) fullSaved = entries.length;
     }
     unshown = true;
     // Updates are batched: the engine can print thousands of lines quickly.
@@ -996,9 +998,13 @@
     memTimer = setInterval(() => { try { memorySample(false); } catch (error) { /* a failed sample is skipped */ } }, 2000);
   }
 
-  // With breaks=1 every line is also appended to IndexedDB, so a crash keeps the whole log (same tab).
+  // Every line is also appended to IndexedDB. After a crash that leaves the tab stuck on "Loading", a new tab
+  // can still download what the old one logged ("Download earlier log"). The logs of the two latest earlier
+  // tabs that started a game are kept. With breaks=1 the same store also refills the log after a reload.
+  const EARLIER_KEPT = 2;
   let fullDb = null;      // open once the earlier lines are back
   let fullSaved = 0;      // entries already in the database
+  let earlierLog = null;  // Blob: what earlier tabs logged
   const fullSession = () => {
     let id = sessionStorage.getItem('anytouhou-log-session');
     if (!id) { id = `${Date.now()}-${Math.random()}`; sessionStorage.setItem('anytouhou-log-session', id); }
@@ -1011,22 +1017,42 @@
     request.onsuccess = () => {
       const db = request.result;
       const session = fullSession();
-      const old = [];
+      const old = [];              // this tab's own lines, from before a reload
+      const others = new Map();    // session -> { keys, texts, game, last }
       const tx = db.transaction('chunks', 'readwrite');
-      tx.objectStore('chunks').openCursor().onsuccess = (e) => {
+      const store = tx.objectStore('chunks');
+      store.openCursor().onsuccess = (e) => {
         const cursor = e.target.result;
-        if (!cursor) return;
-        if (cursor.value.session === session) old.push(cursor.value.text); else cursor.delete();
-        cursor.continue();
+        if (cursor) {
+          const chunk = cursor.value;
+          if (chunk.session === session) old.push(chunk.text);
+          else {
+            const other = others.get(chunk.session) || { keys: [], texts: [], game: false, last: 0 };
+            other.keys.push(cursor.key);
+            other.texts.push(chunk.text);
+            other.game ||= Boolean(chunk.game);
+            other.last = cursor.key;
+            others.set(chunk.session, other);
+          }
+          cursor.continue();
+          return;
+        }
+        const kept = [...others.values()].filter((o) => o.game).sort((a, b) => a.last - b.last).slice(-EARLIER_KEPT);
+        for (const other of others.values()) if (!kept.includes(other)) for (const key of other.keys) store.delete(key);
+        if (kept.length) earlierLog = new Blob([kept.map((o) => o.texts.join('\n')).join('\n──────── next tab ────────\n')], { type: 'text/plain' });
       };
       tx.oncomplete = () => {
         if (old.length) {
-          const lines = old.join('\n').split('\n');
-          // the database has everything the short backup had, and more
-          entries.splice(0, restoredCount, ...lines, '──────── page loaded again ────────');
-          fullSaved = lines.length;
+          if (BREAKS) {
+            const lines = old.join('\n').split('\n');
+            // the database has everything the short backup had, and more
+            entries.splice(0, restoredCount, ...lines, '──────── page loaded again ────────');
+            fullSaved = lines.length;
+          } else fullSaved = restoredCount; // the short backup already brought these back
         }
         fullDb = db;
+        const button = $('log-earlier');
+        if (button) button.hidden = !earlierLog;
         storeLog();
       };
     };
@@ -1035,9 +1061,20 @@
     if (!fullDb || entries.length <= fullSaved) return;
     try {
       fullDb.transaction('chunks', 'readwrite').objectStore('chunks')
-        .add({ session: fullSession(), text: entries.slice(fullSaved).join('\n') });
+        .add({ session: fullSession(), game: started, text: entries.slice(fullSaved).join('\n') });
       fullSaved = entries.length;
     } catch { /* full or blocked */ }
+  }
+  // Removes this tab's lines only; earlier tabs' logs stay.
+  function clearFullLog() {
+    if (!fullDb) return;
+    const session = fullSession();
+    fullDb.transaction('chunks', 'readwrite').objectStore('chunks').openCursor().onsuccess = (e) => {
+      const cursor = e.target.result;
+      if (!cursor) return;
+      if (cursor.value.session === session) cursor.delete();
+      cursor.continue();
+    };
   }
 
   // The start and the tail survive "Stop and reload" and most crashes (same tab only).
@@ -1065,7 +1102,7 @@
     try {
       const previous = sessionStorage.getItem(LOG_KEY);
       if (previous) entries.push(...previous.split('\n'), '──────── page loaded again ────────');
-      if (BREAKS) startFullLog(entries.length);
+      startFullLog(entries.length);
     } catch { /* storage blocked */ }
 
     for (const level of ['log', 'info', 'warn', 'error', 'debug', 'trace']) {
@@ -1192,7 +1229,7 @@
     }
     navigator.serviceWorker?.addEventListener('controllerchange', () => log('Service worker changed', 'page'));
 
-    log('Build 20261214l (Boxedwine 26R2, Wine 11 image)', 'env');
+    log('Build 20261214m (Boxedwine 26R2, Wine 11 image)', 'env');
     log(`Browser: ${navigator.userAgent}`, 'env');
     log(`URL${location.href}; screen ${innerWidth}x${innerHeight} @${devicePixelRatio}x; touch points ${navigator.maxTouchPoints}`, 'env');
     log(`crossOriginIsolated=${window.crossOriginIsolated}; SharedArrayBuffer=${typeof SharedArrayBuffer !== 'undefined'}; `
@@ -1218,10 +1255,18 @@
       link.click();
       setTimeout(() => URL.revokeObjectURL(link.href), 30000);
     });
+    $('log-earlier').addEventListener('click', () => {
+      if (!earlierLog) return;
+      const link = document.createElement('a');
+      link.href = URL.createObjectURL(earlierLog);
+      link.download = 'anytouhou-earlier-log.txt';
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href), 30000);
+    });
     $('log-clear').addEventListener('click', () => {
       entries.length = 0;
       fullSaved = 0;
-      fullDb?.transaction('chunks', 'readwrite').objectStore('chunks').clear();
+      clearFullLog();
       unshown = false;
       $('log-view').value = '';
       storeLog();
