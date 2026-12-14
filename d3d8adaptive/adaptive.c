@@ -60,6 +60,9 @@ static u32 lastCls = 0xFFFFFFFF, lastOut = 0xFFFFFFFF;   // class hash of the dr
 #define PROBE 150
 #define SLEEP 900
 #define MINSAVE 4   // switches per frame that reordering has to save to stay on
+#define WATCH 30    // while off, look at the game's switching this often (frames)
+#define JUMP 8      // and wake early when it is this many switches per frame above what it was when the layer went off
+static u32 restRate, watchFrames, watchIn;
 
 static void touch(u32 id) { if (!isPend[id]) { isPend[id] = 1; pendSlot[nPend++] = (u16)id; } }
 
@@ -291,9 +294,13 @@ static HR WINAPI h_Present(void* d, u32 a, u32 b, u32 c, u32 e) {
   lastCls = lastOut = 0xFFFFFFFF;
   if (active && phaseFrames >= PROBE) {
     int saved = (int)phaseIn - (int)phaseOut;
-    if (saved < (int)(MINSAVE * phaseFrames)) active = 0;
+    if (saved < (int)(MINSAVE * phaseFrames)) { active = 0; restRate = phaseIn / phaseFrames; watchFrames = watchIn = 0; }
     phaseFrames = phaseIn = phaseOut = 0;
-  } else if (!active && phaseFrames >= SLEEP) { active = 1; phaseFrames = phaseIn = phaseOut = 0; }
+  } else if (!active) {
+    int wake = phaseFrames >= SLEEP;
+    if (++watchFrames >= WATCH) { if (phaseIn - watchIn >= (restRate + JUMP) * watchFrames) wake = 1; watchFrames = 0; watchIn = phaseIn; }
+    if (wake) { active = 1; phaseFrames = phaseIn = phaseOut = 0; }
+  }
   u32 now = GetTickCount(); if (!start) start = now;
   if (now - start >= 5000) { report(now - start); start = GetTickCount(); }
   return r;
