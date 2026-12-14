@@ -33,7 +33,7 @@ body::before {
   height: 100vh;
   height: 100lvh;
   z-index: -1;
-  background: url("bg.jpg") center / cover no-repeat;
+  background: linear-gradient(rgba(0, 0, 0, .25), rgba(0, 0, 0, .25)), url("bg.jpg") center / cover no-repeat;
 }
 /* html holds the fallback colour, so the body's own does not cover the picture. */
 html { background: var(--bg); }
