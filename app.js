@@ -24,7 +24,9 @@
 (() => {
   // Engine files sit next to index.html. Paths are relative, so project pages work too.
   // Test switches, all optional, set in the page address (for example ?engine=jit&glthread=0):
-  //   engine=jit (default) | multiThreadedJit | multiThreaded | release | jitLegacy | jitLegacyNoTail | releaseLegacy   which engine build to run.
+  //   engine=jit (default) | multiThreadedJit | multiThreaded | release | jitLegacy | jitLegacyNoTail | releaseLegacy | jitLegacyNoTailO3 | jitLegacyNoTailProf   which engine build to run.
+  //                   jitLegacyNoTailO3 is jitLegacyNoTail with the engine's own code compiled harder (-O3); it uses the same JIT cache.
+  //                   jitLegacyNoTailProf is jitLegacyNoTail with the engine's timing counters on: it logs a long "[WASM JIT profile]" line every 5 seconds and runs without the JIT cache (the cache does not fit it), so expect a slow start.
   //                   jitLegacy is picked automatically in browsers without the newer exception format (Safari before 18.4).
   //   glthread=0      draw Direct3D on the main thread instead of the engine's GL thread
   //   autopilot=1     hide the picture and play by itself (menus, then shooting and moving about) for autominutes=N minutes (default 4) after autowait=N seconds (default 45); for recording the JIT cache without watching
@@ -54,8 +56,8 @@
   //   disableWasmJitForWrittenCode=true   do not JIT code a program writes itself
   // The log also gets a "[memory]" line whenever the memory use changes by 8 MB or more (see startMemoryReporter).
   const PAGE_PARAMS = new URLSearchParams(location.search);
-  const ENGINE_VARIANTS = ['multiThreadedJit', 'multiThreaded', 'jit', 'release', 'jitLegacy', 'jitLegacyNoTail', 'releaseLegacy'];
-  const LEGACY_VARIANTS = ['jitLegacy', 'jitLegacyNoTail', 'releaseLegacy']; // made with the older exception format
+  const ENGINE_VARIANTS = ['multiThreadedJit', 'multiThreaded', 'jit', 'release', 'jitLegacy', 'jitLegacyNoTail', 'releaseLegacy', 'jitLegacyNoTailO3', 'jitLegacyNoTailProf'];
+  const LEGACY_VARIANTS = ['jitLegacy', 'jitLegacyNoTail', 'releaseLegacy', 'jitLegacyNoTailO3', 'jitLegacyNoTailProf']; // made with the older exception format
   // Which WebAssembly exception format this browser understands. These are two tiny modules that
   // only validate where the format is known: one returns an exnref value (Chrome/Edge 137+, Firefox
   // 131+, Safari 18.4+), the other uses the older try block (Chrome 95+, Firefox 100+, Safari 15.2+).
@@ -107,7 +109,7 @@
     'front.anm', 'music01.anm', 'music02.anm', 'replay00.anm', 'result01.anm', 'text.anm',
     'title01.anm', 'title01s.anm', 'title04.anm', 'title04s.anm',
   ];
-  const BUILD_ID = '20261215t';
+  const BUILD_ID = '20261215u';
 
   // Fetches one file of the site as bytes; null when it is not there.
   async function fetchSiteBytes(url) {
@@ -153,14 +155,14 @@
   }
   const D3D8WRAP_ZIP = D3D8WRAP ? `d3d8wrap-${BREAKS ? 'breaks' : D3D8WRAP}.zip` : ''; // overlay: C:/webgl/d3d8.dll (the wrapper), d3d8_real.dll (the original) and C:/d3d8wrap.cfg
   if (AUTOPILOT) document.documentElement.classList.add('blind');
-  const ENGINE_BASE = { multiThreadedJit: 'boxedwine', jitLegacy: 'boxedwine-jit-legacy', jitLegacyNoTail: 'boxedwine-jit-legacy-notail', releaseLegacy: 'boxedwine-release-legacy' }[VARIANT] || `boxedwine-${VARIANT}`;
+  const ENGINE_BASE = { multiThreadedJit: 'boxedwine', jitLegacy: 'boxedwine-jit-legacy', jitLegacyNoTail: 'boxedwine-jit-legacy-notail', releaseLegacy: 'boxedwine-release-legacy', jitLegacyNoTailO3: 'boxedwine-jit-legacy-notail-o3', jitLegacyNoTailProf: 'boxedwine-jit-legacy-notail-prof' }[VARIANT] || `boxedwine-${VARIANT}`;
   const ENGINE_JS = `${ENGINE_BASE}.js`;
   // Each engine build gets its own JIT cache file; the page asks for that one first (see the fetch hook).
   // ?jitfrom=<engine> is a test switch: use the cache files made for another engine build (they only exist for
   // jitLegacyNoTail so far). The page checks nothing about whether they fit, so try it on a spare run first.
   const JIT_FILE_VARIANT = ENGINE_VARIANTS.includes(PAGE_PARAMS.get('jitfrom')) ? PAGE_PARAMS.get('jitfrom') : VARIANT;
   const SHARED_CACHE_SOURCE = 'jitLegacyNoTail'; // the engine build the merged caches were recorded on
-  const SHARED_CACHE_VARIANTS = ['jit', 'jitLegacy']; // single-thread builds that can use them as well
+  const SHARED_CACHE_VARIANTS = ['jit', 'jitLegacy', 'jitLegacyNoTailO3']; // single-thread builds that can use them as well
   const JIT_CACHE_FILE = `wasm-jit-modules-${JIT_FILE_VARIANT}.zip`;
   const ENGINE_WASM = `${ENGINE_BASE}.wasm`;
   const SHELL_JS = 'boxedwine-shell.js'; // loaded by index.html
@@ -229,10 +231,10 @@
   const LAZY_JIT_MAX = PAGE_PARAMS.get('jitmax') === 'all' ? Infinity : (Number(PAGE_PARAMS.get('jitmax')) > 0 ? Math.floor(Number(PAGE_PARAMS.get('jitmax'))) : 2000);
   const LAZY_JIT_FORMAT = 2;              // stored index layout; a different number means unpack again
   const LAZY_JIT_BATCH = 48;              // blocks inflated at the same time while unpacking
-  const LAZY_JIT_VARIANTS = ['jit', 'jitLegacy', 'jitLegacyNoTail']; // single-thread builds; the others register blocks natively
+  const LAZY_JIT_VARIANTS = ['jit', 'jitLegacy', 'jitLegacyNoTail', 'jitLegacyNoTailO3']; // single-thread builds; the others register blocks natively
   const JIT_NAME = /^(v\d+-[0-9a-f]+-[0-9a-f]+)\.wasm$/;
   const lazyJit = {
-    mode: ['eager', 'off', 'reload', 'flat'].includes(PAGE_PARAMS.get('jitcache')) ? PAGE_PARAMS.get('jitcache') : 'lazy',
+    mode: ['eager', 'off', 'reload', 'flat'].includes(PAGE_PARAMS.get('jitcache')) ? PAGE_PARAMS.get('jitcache') : (VARIANT === 'jitLegacyNoTailProf' ? 'off' : 'lazy'),
     block: false, // true: the engine's own request for the zip gets "not found"
     grouped: '', // name of the merged cache the engine loads itself, when there is one
     ready: false, blocks: 0, served: 0, reads: 0, windowHits: 0, bytes: 0, ms: 0, failures: 0, consecutive: 0, pauseUntil: 0, timer: null, shown: '',
@@ -921,7 +923,8 @@
     const stamp = `${two(now.getHours())}:${two(now.getMinutes())}:${two(now.getSeconds())}.`
       + String(now.getMilliseconds()).padStart(3, '0');
     let text = describe(message);
-    if (text.length > 4000) text = `${text.slice(0, 4000)} …(line shortened)`;
+    const maxLine = text.includes('[WASM JIT profile]') ? 30000 : 4000; // the engine's counter lines are long on purpose
+    if (text.length > maxLine) text = `${text.slice(0, maxLine)} …(line shortened)`;
     if (category === 'console.log' && text.startsWith('[WASM JIT batching]')) noteJitLine(text);
     if (GLSTATS && category === 'engine' && text.includes('[MIPS]')) glStatsMipsLine(text);
     // A crashing program can print the same dump thousands of times and push the start of the
@@ -1365,7 +1368,7 @@
     }
     navigator.serviceWorker?.addEventListener('controllerchange', () => log('Service worker changed', 'page'));
 
-    log('Build 20261215t (Boxedwine 26R2, Wine 11 image)', 'env');
+    log('Build 20261215u (Boxedwine 26R2, Wine 11 image)', 'env');
     log(`Browser: ${navigator.userAgent}`, 'env');
     log(`Device: memory class ${LOW_MEMORY_DEVICE ? 'low' : 'normal'}, deviceMemory ${DEVICE_MEMORY_GB ? `${DEVICE_MEMORY_GB} GB` : 'not given'}, pointer ${COARSE_POINTER ? 'coarse (touch)' : 'fine (mouse)'}, fullscreen ${document.fullscreenEnabled ? 'yes' : 'no'}, wake lock ${navigator.wakeLock ? 'yes' : 'no'}, cache files for engine ${JIT_FILE_VARIANT}`, 'env');
     log(`URL${location.href}; screen ${innerWidth}x${innerHeight} @${devicePixelRatio}x; touch points ${navigator.maxTouchPoints}`, 'env');
