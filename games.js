@@ -37,7 +37,7 @@
     },
     // Later Windows games. These two-file rules have not been checked against
     // real copies of each game.
-    ...[7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18].map((n) => {
+    ...[7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20].map((n) => {
       const id = `th${String(n).padStart(2, '0')}`;
       return {
         id,
