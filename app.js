@@ -100,7 +100,7 @@
     'front.anm', 'music01.anm', 'music02.anm', 'replay00.anm', 'result01.anm', 'text.anm',
     'title01.anm', 'title01s.anm', 'title04.anm', 'title04s.anm',
   ];
-  const BUILD_ID = '20261214n';
+  const BUILD_ID = '20261215o';
 
   // Fetches one file of the site as bytes; null when it is not there.
   async function fetchSiteBytes(url) {
@@ -792,6 +792,70 @@
     }
   }
 
+  // ---------- Stall watch (always on) ----------
+  // Freezes of half a second or more can come from the engine, from Safari (memory clean-up, other
+  // apps), or from the site's own housekeeping (saving the log, counting memory, saving files). Two
+  // clocks run side by side: the drawing callback (requestAnimationFrame) and a 50 ms timer. When the
+  // drawing callback comes 250 ms or more late, one "[stall]" line says how late, how late the timer was
+  // in the same time (late timer = the page's code was blocked; on-time timer = only drawing was held up),
+  // and which housekeeping jobs ran in that time and how long each took. Every minute one line adds up
+  // what the housekeeping cost in total.
+  const stallWatch = {
+    recent: [], total: {}, count: 0, longest: 0, worstLate: 0, shown: 0, minuteAt: 0,
+    mark(name, t0) {
+      const ms = performance.now() - t0;
+      this.total[name] = (this.total[name] || 0) + ms;
+      if (ms >= 15) {
+        this.recent.push({ at: performance.now(), name, ms });
+        if (this.recent.length > 60) this.recent.splice(0, 30);
+        if (ms >= 100 && this.shown < 300) { this.shown++; log(`${name} took ${ms.toFixed(0)} ms on the page's main thread`, 'stall'); }
+      }
+    },
+    jobsSince(t) {
+      const sums = new Map();
+      for (const r of this.recent) if (r.at >= t) sums.set(r.name, (sums.get(r.name) || 0) + r.ms);
+      return [...sums].map(([n, ms]) => `${n} ${ms.toFixed(0)} ms`).join(', ');
+    },
+  };
+  function startStallWatch() {
+    const sw = stallWatch;
+    let lastRaf = 0, lastTick = performance.now(), lateMax = 0, lateAt = 0;
+    setInterval(() => {
+      const now = performance.now();
+      const late = now - lastTick - 50;
+      lastTick = now;
+      if (late > lateMax) { lateMax = late; lateAt = now; }
+    }, 50);
+    const frame = (ts) => {
+      const now = performance.now();
+      if (lastRaf) {
+        const gap = now - lastRaf;
+        if (gap >= 250 && !document.hidden) {
+          sw.count++;
+          if (gap > sw.longest) sw.longest = gap;
+          const timerLate = Math.max((now - lateAt) <= gap + 100 ? lateMax : 0, now - lastTick - 50); // the timer callback has not run yet if the page was blocked: its silence counts
+          const jobs = sw.jobsSince(lastRaf);
+          const kind = timerLate >= gap * 0.6 ? 'the page\'s code was blocked the whole time (engine or page work, or Safari paused the page)'
+            : timerLate >= 100 ? 'the page\'s code was blocked part of the time'
+              : 'the page\'s timers kept running, so only drawing/compositing was held up';
+          if (sw.count <= 400) log(`no frame drawn for ${gap.toFixed(0)} ms; 50 ms timer was up to ${timerLate.toFixed(0)} ms late; ${kind}; site jobs in that time: ${jobs || 'none over 15 ms'}`, 'stall');
+        }
+        lateMax = 0;
+      }
+      lastRaf = now;
+      if (!sw.minuteAt) sw.minuteAt = now;
+      if (now - sw.minuteAt >= 60000) {
+        const parts = Object.entries(sw.total).map(([n, ms]) => `${n} ${ms.toFixed(0)} ms`).join(', ');
+        log(`last minute: ${sw.count} stalls of 250 ms or more, longest ${sw.longest.toFixed(0)} ms; site housekeeping in total: ${parts || 'nothing measured'}`, 'stall');
+        sw.count = 0; sw.longest = 0; sw.total = {}; sw.minuteAt = now;
+      }
+      requestAnimationFrame(frame);
+    };
+    requestAnimationFrame(frame);
+    document.addEventListener('visibilitychange', () => { lastRaf = 0; lateMax = 0; lastTick = performance.now(); });
+    log('Stall watch is on: freezes of 250 ms or more are logged as [stall] lines with their likely cause.', 'stall');
+  }
+
   const repeats = new Map();
   let skippedRepeats = 0;
 
@@ -846,8 +910,10 @@
     if (panel && !panel.open) return; // closed panel: nothing to draw; it is filled when the panel is opened
     const atBottom = view.scrollHeight - view.scrollTop - view.clientHeight < 30;
     unshown = false;
+    const t0 = performance.now();
     view.value = entries.slice(-LOG_SHOWN).join('\n');
     if (atBottom) view.scrollTop = view.scrollHeight;
+    stallWatch.mark('log panel', t0);
   }
   // Opening the log panel fills it (flushLog skips the work while it is closed).
   document.addEventListener('toggle', (e) => {
@@ -996,7 +1062,7 @@
     log('Memory report: Safari cannot tell a page its total memory, so these numbers are added up from what is measurable. '
       + 'The real total is higher (browser overhead and the machine code made from the JIT are not counted).', 'memory');
     memorySample(true);
-    memTimer = setInterval(() => { try { memorySample(false); } catch (error) { /* a failed sample is skipped */ } }, 2000);
+    memTimer = setInterval(() => { const t0 = performance.now(); try { memorySample(false); } catch (error) { /* a failed sample is skipped */ } stallWatch.mark('memory count', t0); }, 2000);
   }
 
   // Every line is also appended to IndexedDB. After a crash that leaves the tab stuck on "Loading", a new tab
@@ -1063,11 +1129,13 @@
     clearTimeout(fullTimer);
     fullTimer = null;
     if (!fullDb || entries.length <= fullSaved) return;
+    const t0 = performance.now();
     try {
       fullDb.transaction('chunks', 'readwrite').objectStore('chunks')
         .add({ session: fullSession(), game: started, text: entries.slice(fullSaved).join('\n') });
       fullSaved = entries.length;
     } catch { /* full or blocked */ }
+    stallWatch.mark('log database', t0);
   }
   // Removes this tab's lines only; earlier tabs' logs stay.
   function clearFullLog() {
@@ -1088,10 +1156,12 @@
     clearTimeout(storeTimer);
     storeTimer = null;
     appendFullLog();
+    const t0 = performance.now();
     const kept = entries.length <= STORE_HEAD + STORE_TAIL ? entries : [...entries.slice(0, STORE_HEAD),
       `──────── ${entries.length - STORE_HEAD - STORE_TAIL} lines left out of the backup here ────────`,
       ...entries.slice(-STORE_TAIL)];
     try { sessionStorage.setItem(LOG_KEY, kept.join('\n')); } catch { /* full or blocked */ }
+    stallWatch.mark('log backup', t0);
   }
 
   const engineHooks = {};
@@ -1233,7 +1303,7 @@
     }
     navigator.serviceWorker?.addEventListener('controllerchange', () => log('Service worker changed', 'page'));
 
-    log('Build 20261214n (Boxedwine 26R2, Wine 11 image)', 'env');
+    log('Build 20261215o (Boxedwine 26R2, Wine 11 image)', 'env');
     log(`Browser: ${navigator.userAgent}`, 'env');
     log(`URL${location.href}; screen ${innerWidth}x${innerHeight} @${devicePixelRatio}x; touch points ${navigator.maxTouchPoints}`, 'env');
     log(`crossOriginIsolated=${window.crossOriginIsolated}; SharedArrayBuffer=${typeof SharedArrayBuffer !== 'undefined'}; `
@@ -1870,11 +1940,16 @@
 
   function startSaving() {
     let failing = false;
-    saveTimer = setInterval(() => flushSaves(false).then(() => { failing = false; }).catch((error) => {
-      log(`Saving failed: ${error.message}`, 'storage');
-      if (!failing) setStatus(`Saving the game's files is failing: ${error.message}`, true);
-      failing = true;
-    }), SAVE_EVERY_MS);
+    saveTimer = setInterval(() => {
+      const t0 = performance.now();
+      const pending = flushSaves(false);
+      stallWatch.mark('file saving', t0);
+      pending.then(() => { failing = false; }).catch((error) => {
+        log(`Saving failed: ${error.message}`, 'storage');
+        if (!failing) setStatus(`Saving the game's files is failing: ${error.message}`, true);
+        failing = true;
+      });
+    }, SAVE_EVERY_MS);
   }
 
   const flushSaves = (force) => (saveSync ? saveSync.flush(force) : Promise.resolve(0));
@@ -3256,5 +3331,6 @@
   }
 
   startLogging();
+  startStallWatch();
   init();
 })();
