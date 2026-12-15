@@ -71,6 +71,13 @@
   if (!SUPPORTS_NEW_EH && !LEGACY_VARIANTS.includes(VARIANT)) VARIANT = (SUPPORTS_TAIL_CALLS && !IS_WEBKIT_ENGINE) ? 'jitLegacy' : 'jitLegacyNoTail'; // old Safari/WebKit or no tail calls: the build without them
   // Flat file names, so every file can be uploaded without folders.
   const IS_TOUCH_APPLE = /iPad|iPhone|iPod|Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1; // iPads report as Macintosh
+  // Devices where every megabyte counts: Apple touch devices, and anything that says it has 4 GB or less
+  // (Chrome and Edge report navigator.deviceMemory, rounded and capped at 8). Android browsers that say
+  // nothing (Firefox) are treated as low memory too. Other computers keep the files in memory.
+  const IS_ANDROID = /Android/.test(navigator.userAgent);
+  const DEVICE_MEMORY_GB = Number(navigator.deviceMemory) || 0;
+  const LOW_MEMORY_DEVICE = IS_TOUCH_APPLE || (DEVICE_MEMORY_GB > 0 ? DEVICE_MEMORY_GB <= 4 : IS_ANDROID);
+  const COARSE_POINTER = typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches; // a finger, not a mouse
   const RECORDING = PAGE_PARAMS.get('record') === '1'; // test switch: record the JIT cache
   const REG_MINIMAL = PAGE_PARAMS.get('reg') === 'minimal'; // test switch: hide the base image's registry, as before build j
   // Wine starts from reg-sound.zip, the near-empty registry plus the sound device class.
@@ -100,7 +107,7 @@
     'front.anm', 'music01.anm', 'music02.anm', 'replay00.anm', 'result01.anm', 'text.anm',
     'title01.anm', 'title01s.anm', 'title04.anm', 'title04s.anm',
   ];
-  const BUILD_ID = '20261215o';
+  const BUILD_ID = '20261215p';
 
   // Fetches one file of the site as bytes; null when it is not there.
   async function fetchSiteBytes(url) {
@@ -149,7 +156,10 @@
   const ENGINE_BASE = { multiThreadedJit: 'boxedwine', jitLegacy: 'boxedwine-jit-legacy', jitLegacyNoTail: 'boxedwine-jit-legacy-notail', releaseLegacy: 'boxedwine-release-legacy' }[VARIANT] || `boxedwine-${VARIANT}`;
   const ENGINE_JS = `${ENGINE_BASE}.js`;
   // Each engine build gets its own JIT cache file; the page asks for that one first (see the fetch hook).
-  const JIT_CACHE_FILE = `wasm-jit-modules-${VARIANT}.zip`;
+  // ?jitfrom=<engine> is a test switch: use the cache files made for another engine build (they only exist for
+  // jitLegacyNoTail so far). The page checks nothing about whether they fit, so try it on a spare run first.
+  const JIT_FILE_VARIANT = ENGINE_VARIANTS.includes(PAGE_PARAMS.get('jitfrom')) ? PAGE_PARAMS.get('jitfrom') : VARIANT;
+  const JIT_CACHE_FILE = `wasm-jit-modules-${JIT_FILE_VARIANT}.zip`;
   const ENGINE_WASM = `${ENGINE_BASE}.wasm`;
   const SHELL_JS = 'boxedwine-shell.js'; // loaded by index.html
   const ROOT_ZIP = 'boxedwine.zip';      // name the engine sees
@@ -566,10 +576,10 @@
     if (lazyJit.mode !== 'flat' && lazyJit.mode !== 'reload') {
       try {
         // ?jitbig=1: the larger merged cache (extra Wine blocks recorded with the d3d8 wrapper), if the file is there
-        let name = `wasm-jit-grouped-${VARIANT}.zip`;
+        let name = `wasm-jit-grouped-${JIT_FILE_VARIANT}.zip`;
         let head = null;
         if (PAGE_PARAMS.get('jitbig') === '1') {
-          const bigName = `wasm-jit-grouped-big-${VARIANT}.zip`;
+          const bigName = `wasm-jit-grouped-big-${JIT_FILE_VARIANT}.zip`;
           const bigHead = await fetch(new URL(bigName, location.href), { method: 'HEAD', cache: 'no-cache' });
           if (bigHead.ok) { name = bigName; head = bigHead; } else log(`JIT cache: ${bigName} is not on the server, using the normal merged cache`, 'jit');
         }
@@ -1059,7 +1069,7 @@
   }
 
   function startMemoryReporter() {
-    log('Memory report: Safari cannot tell a page its total memory, so these numbers are added up from what is measurable. '
+    log('Memory report: most browsers (Safari and Firefox for sure) cannot tell a page its total memory, so these numbers are added up from what is measurable. '
       + 'The real total is higher (browser overhead and the machine code made from the JIT are not counted).', 'memory');
     memorySample(true);
     memTimer = setInterval(() => { const t0 = performance.now(); try { memorySample(false); } catch (error) { /* a failed sample is skipped */ } stallWatch.mark('memory count', t0); }, 2000);
@@ -1303,8 +1313,9 @@
     }
     navigator.serviceWorker?.addEventListener('controllerchange', () => log('Service worker changed', 'page'));
 
-    log('Build 20261215o (Boxedwine 26R2, Wine 11 image)', 'env');
+    log('Build 20261215p (Boxedwine 26R2, Wine 11 image)', 'env');
     log(`Browser: ${navigator.userAgent}`, 'env');
+    log(`Device: memory class ${LOW_MEMORY_DEVICE ? 'low' : 'normal'}, deviceMemory ${DEVICE_MEMORY_GB ? `${DEVICE_MEMORY_GB} GB` : 'not given'}, pointer ${COARSE_POINTER ? 'coarse (touch)' : 'fine (mouse)'}, fullscreen ${document.fullscreenEnabled ? 'yes' : 'no'}, wake lock ${navigator.wakeLock ? 'yes' : 'no'}, cache files for engine ${JIT_FILE_VARIANT}`, 'env');
     log(`URL${location.href}; screen ${innerWidth}x${innerHeight} @${devicePixelRatio}x; touch points ${navigator.maxTouchPoints}`, 'env');
     log(`crossOriginIsolated=${window.crossOriginIsolated}; SharedArrayBuffer=${typeof SharedArrayBuffer !== 'undefined'}; `
       + `service worker active=${Boolean(navigator.serviceWorker?.controller)}; cores=${navigator.hardwareConcurrency}`, 'env');
@@ -1436,6 +1447,12 @@
 
   function onFolder(fileList) {
     let folder = 'folder';
+    if (fileList.length && !Array.from(fileList).some((file) => file.webkitRelativePath)) {
+      // Some browsers (Chrome on Android) ignore the folder option and hand over single files.
+      setStatus('This browser picked single files, not a folder. Put the game in a .zip and choose that.', true);
+      $('folder').value = '';
+      return;
+    }
     const files = Array.from(fileList, (file) => {
       const parts = (file.webkitRelativePath || file.name).split('/');
       if (parts.length > 1) folder = parts.shift(); // drop the picked folder's own name
@@ -2513,12 +2530,49 @@
     $('placeholder').hidden = running;
   }
 
+  // "Full screen" always expands the page with CSS (works everywhere, no swipe-to-exit gesture over the
+  // joystick). Where the browser has real fullscreen it is also used: it hides the address bar and the
+  // system bars (Android, desktop) and keeps the screen turned the way it is. Apple touch devices skip
+  // it: iPad Safari's fullscreen has an exit swipe that competes with the controls.
+  let realFullscreen = false;
   function setExpanded(on) {
     releaseAll();
     $('game-container').classList.toggle('expanded', on);
     document.body.classList.toggle('locked', on);
     $('exit-expand').hidden = !on;
+    if (IS_TOUCH_APPLE || !document.fullscreenEnabled) return;
+    if (on) {
+      if (document.fullscreenElement) return;
+      document.documentElement.requestFullscreen({ navigationUI: 'hide' }).then(() => {
+        realFullscreen = true;
+        // keep the screen the way it is now (an accidental turn must not rearrange the controls)
+        if (COARSE_POINTER) screen.orientation?.lock?.(screen.orientation.type).catch(() => {});
+      }).catch((error) => log(`Real full screen not available: ${error.message || error}`, 'page'));
+    } else if (document.fullscreenElement) {
+      realFullscreen = false;
+      document.exitFullscreen().catch(() => {});
+      try { screen.orientation?.unlock?.(); } catch { /* not locked */ }
+    }
   }
+  // Esc on a computer ends full screen: end the expanded view with it. On a touch screen the back
+  // gesture also ends real full screen, but the game stays expanded so play is not interrupted.
+  document.addEventListener('fullscreenchange', () => {
+    if (document.fullscreenElement || !realFullscreen) return;
+    realFullscreen = false;
+    if (!COARSE_POINTER && $('game-container').classList.contains('expanded')) setExpanded(false);
+  });
+
+  // Keeps the screen from dimming while a game runs (a long dialogue has no touches). Asked for again
+  // when the page comes back, because the browser lets it go when the page is hidden.
+  let wakeLock = null;
+  async function keepScreenOn() {
+    if (!running || document.hidden || wakeLock || !navigator.wakeLock) return;
+    try {
+      wakeLock = await navigator.wakeLock.request('screen');
+      wakeLock.addEventListener('release', () => { wakeLock = null; });
+    } catch { /* not allowed (low battery, no permission) */ }
+  }
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) keepScreenOn(); });
 
   function setupTouch() {
     loadLayout();
@@ -2624,7 +2678,7 @@
 
       setStatus('Loading the game into the emulator…');
       const root = `${Config.d_drive}/${GAME_DIR}`;
-      const wantLazy = PAGE_PARAMS.get('lazy') === '1' || PAGE_PARAMS.get('lazybgm') === '1' || (PAGE_PARAMS.get('lazy') !== '0' && IS_TOUCH_APPLE); // lazy is on by default on iPad/iPhone; ?lazy=0 turns it off
+      const wantLazy = PAGE_PARAMS.get('lazy') === '1' || PAGE_PARAMS.get('lazybgm') === '1' || (PAGE_PARAMS.get('lazy') !== '0' && LOW_MEMORY_DEVICE); // lazy is on by default on iPad/iPhone and on devices with 4 GB or less; ?lazy=0 turns it off
       const lazy = wantLazy
         ? {
           minSize: (Number(PAGE_PARAMS.get('lazymin')) || 4096) * 1024,
@@ -2632,6 +2686,7 @@
           log: (text) => log(text, 'memory'),
         }
         : null;
+      log(`Device memory class: ${LOW_MEMORY_DEVICE ? 'low' : 'normal'} (${IS_TOUCH_APPLE ? 'Apple touch device' : DEVICE_MEMORY_GB ? `browser says ${DEVICE_MEMORY_GB} GB` : IS_ANDROID ? 'Android, browser does not say' : 'browser does not say'})`, 'memory');
       if (lazy) log('Lazy files are on: big game files stay in browser storage and are read when the game asks for them.', 'memory');
       let english = null;
       const englishGame = manifest?.game?.profileId || 'th06';
@@ -3162,6 +3217,7 @@
       execute(asciiProgram($('exe').value));
       $('custom').disabled = true;
       running = true;
+      keepScreenOn();
       showOverlay();
       $('canvas').focus();
       setStatus('Started.');
