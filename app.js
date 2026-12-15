@@ -107,7 +107,7 @@
     'front.anm', 'music01.anm', 'music02.anm', 'replay00.anm', 'result01.anm', 'text.anm',
     'title01.anm', 'title01s.anm', 'title04.anm', 'title04s.anm',
   ];
-  const BUILD_ID = '20261215s';
+  const BUILD_ID = '20261215t';
 
   // Fetches one file of the site as bytes; null when it is not there.
   async function fetchSiteBytes(url) {
@@ -848,6 +848,34 @@
   function startStallWatch() {
     const sw = stallWatch;
     let lastRaf = 0, lastTick = performance.now(), lateMax = 0, lateAt = 0;
+    // New code being translated. The engine prints its own counters only every 1,000 lookups (minutes apart late in a run),
+    // too coarse to tell which freeze came with a burst of translation. Its counters are read here every 250 ms, and one
+    // "[jit]" line per 5 s says how many blocks were translated (the same 5 s as the "[d3d8wrap] window" lines).
+    const jitSamples = [];
+    const jitNow = () => (typeof Module !== 'undefined' && Module && Module.wasmJitStats) || null;
+    setInterval(() => {
+      const j = jitNow();
+      if (!j) return;
+      jitSamples.push({ t: performance.now(), m: j.misses | 0, f: j.freshCompiled | 0, h: j.hits | 0 });
+      if (jitSamples.length > 120) jitSamples.splice(0, 60);
+    }, 250);
+    const jitSince = (t0) => {
+      const first = jitSamples.find((x) => x.t >= t0 - 250), last = jitSamples[jitSamples.length - 1];
+      return first && last ? last.m - first.m : null;
+    };
+    setInterval(() => {
+      const now = performance.now(), recent = jitSamples.filter((x) => x.t >= now - 5300);
+      if (recent.length < 2) return;
+      const first = recent[0], last = recent[recent.length - 1];
+      const added = last.m - first.m;
+      if (added <= 0) return;
+      let peak = 0;
+      for (let i = 0, k = 0; i < recent.length; i++) {
+        while (recent[i].t - recent[k].t > 1000) k++;
+        peak = Math.max(peak, recent[i].m - recent[k].m);
+      }
+      log(`new code in the last 5 s: ${added} blocks were not in the cache and had to be translated live (up to ${peak} within one second); ${last.h - first.h} came from the cache`, 'jit');
+    }, 5000);
     setInterval(() => {
       const now = performance.now();
       const late = now - lastTick - 50;
@@ -866,7 +894,7 @@
           const kind = timerLate >= gap * 0.6 ? 'the page\'s code was blocked the whole time (engine or page work, or Safari paused the page)'
             : timerLate >= 100 ? 'the page\'s code was blocked part of the time'
               : 'the page\'s timers kept running, so only drawing/compositing was held up';
-          if (sw.count <= 400) log(`no frame drawn for ${gap.toFixed(0)} ms; 50 ms timer was up to ${timerLate.toFixed(0)} ms late; ${kind}; site jobs in that time: ${jobs || 'none over 15 ms'}`, 'stall');
+          if (sw.count <= 400) log(`no frame drawn for ${gap.toFixed(0)} ms; 50 ms timer was up to ${timerLate.toFixed(0)} ms late; ${kind}; site jobs in that time: ${jobs || 'none over 15 ms'}${jitSince(lastRaf) === null ? '' : `; new blocks translated in that time: ${jitSince(lastRaf)}`}`, 'stall');
         }
         lateMax = 0;
       }
@@ -1292,11 +1320,17 @@
 
     // What the person does. Pointer movement is left out: it would bury everything else.
     const nameOf = (el) => el?.id ? `#${el.id}` : (el?.tagName || String(el)).toLowerCase();
+    let lastStamp = -1;
     for (const type of ['pointerdown', 'pointerup', 'pointercancel']) {
       window.addEventListener(type, (e) => {
         // How long the page sat on the touch before it could look at it: a busy page delays every control.
+        // Safari gives later touches the time of an earlier one while a finger is still down (seen: 43 separate taps
+        // with one time, "late" growing by a second per second), so a time that repeats is not a real delay and is
+        // not reported.
         const late = performance.now() - e.timeStamp;
-        log(`${type} ${e.pointerType} #${e.pointerId} on ${nameOf(e.target)} at ${Math.round(e.clientX)},${Math.round(e.clientY)}${late >= 25 && late < 60000 ? ` (handled ${Math.round(late)} ms late)` : ''}`, 'input');
+        const repeated = e.timeStamp === lastStamp;
+        lastStamp = e.timeStamp;
+        log(`${type} ${e.pointerType} #${e.pointerId} on ${nameOf(e.target)} at ${Math.round(e.clientX)},${Math.round(e.clientY)}${!repeated && late >= 25 && late < 60000 ? ` (handled ${Math.round(late)} ms late)` : ''}`, 'input');
       }, true);
     }
     for (const type of ['keydown', 'keyup']) {
@@ -1331,7 +1365,7 @@
     }
     navigator.serviceWorker?.addEventListener('controllerchange', () => log('Service worker changed', 'page'));
 
-    log('Build 20261215s (Boxedwine 26R2, Wine 11 image)', 'env');
+    log('Build 20261215t (Boxedwine 26R2, Wine 11 image)', 'env');
     log(`Browser: ${navigator.userAgent}`, 'env');
     log(`Device: memory class ${LOW_MEMORY_DEVICE ? 'low' : 'normal'}, deviceMemory ${DEVICE_MEMORY_GB ? `${DEVICE_MEMORY_GB} GB` : 'not given'}, pointer ${COARSE_POINTER ? 'coarse (touch)' : 'fine (mouse)'}, fullscreen ${document.fullscreenEnabled ? 'yes' : 'no'}, wake lock ${navigator.wakeLock ? 'yes' : 'no'}, cache files for engine ${JIT_FILE_VARIANT}`, 'env');
     log(`URL${location.href}; screen ${innerWidth}x${innerHeight} @${devicePixelRatio}x; touch points ${navigator.maxTouchPoints}`, 'env');
