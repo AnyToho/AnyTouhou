@@ -107,7 +107,7 @@
     'front.anm', 'music01.anm', 'music02.anm', 'replay00.anm', 'result01.anm', 'text.anm',
     'title01.anm', 'title01s.anm', 'title04.anm', 'title04s.anm',
   ];
-  const BUILD_ID = '20261215p';
+  const BUILD_ID = '20261215q';
 
   // Fetches one file of the site as bytes; null when it is not there.
   async function fetchSiteBytes(url) {
@@ -159,6 +159,8 @@
   // ?jitfrom=<engine> is a test switch: use the cache files made for another engine build (they only exist for
   // jitLegacyNoTail so far). The page checks nothing about whether they fit, so try it on a spare run first.
   const JIT_FILE_VARIANT = ENGINE_VARIANTS.includes(PAGE_PARAMS.get('jitfrom')) ? PAGE_PARAMS.get('jitfrom') : VARIANT;
+  const SHARED_CACHE_SOURCE = 'jitLegacyNoTail'; // the engine build the merged caches were recorded on
+  const SHARED_CACHE_VARIANTS = ['jit', 'jitLegacy']; // single-thread builds that can use them as well
   const JIT_CACHE_FILE = `wasm-jit-modules-${JIT_FILE_VARIANT}.zip`;
   const ENGINE_WASM = `${ENGINE_BASE}.wasm`;
   const SHELL_JS = 'boxedwine-shell.js'; // loaded by index.html
@@ -576,14 +578,30 @@
     if (lazyJit.mode !== 'flat' && lazyJit.mode !== 'reload') {
       try {
         // ?jitbig=1: the larger merged cache (extra Wine blocks recorded with the d3d8 wrapper), if the file is there
+        // The merged caches were recorded on jitLegacyNoTail, but their modules are plain WebAssembly (made without
+        // tail calls), so the other single-thread builds accept them too: tested on Chrome 158 with engines jit and
+        // jitLegacy (about 7,700 hits and no failed installs where no cache meant ~14,000 blocks translated live).
+        // An engine's own file is used first when there is one.
+        const sources = [JIT_FILE_VARIANT, ...(SHARED_CACHE_VARIANTS.includes(JIT_FILE_VARIANT) ? [SHARED_CACHE_SOURCE] : [])];
+        const exists = async (file) => { const h = await fetch(new URL(file, location.href), { method: 'HEAD', cache: 'no-cache' }); return h.ok ? h : null; };
         let name = `wasm-jit-grouped-${JIT_FILE_VARIANT}.zip`;
         let head = null;
         if (PAGE_PARAMS.get('jitbig') === '1') {
-          const bigName = `wasm-jit-grouped-big-${JIT_FILE_VARIANT}.zip`;
-          const bigHead = await fetch(new URL(bigName, location.href), { method: 'HEAD', cache: 'no-cache' });
-          if (bigHead.ok) { name = bigName; head = bigHead; } else log(`JIT cache: ${bigName} is not on the server, using the normal merged cache`, 'jit');
+          for (const source of sources) {
+            const bigName = `wasm-jit-grouped-big-${source}.zip`;
+            const bigHead = await exists(bigName);
+            if (bigHead) { name = bigName; head = bigHead; break; }
+          }
+          if (!head) log('JIT cache: no larger merged cache on the server, using the normal merged cache', 'jit');
         }
-        if (!head) head = await fetch(new URL(name, location.href), { method: 'HEAD', cache: 'no-cache' });
+        if (!head) {
+          for (const source of sources) {
+            const normal = `wasm-jit-grouped-${source}.zip`;
+            const found = await exists(normal);
+            if (found) { name = normal; head = found; break; }
+          }
+          if (!head) head = new Response(null, { status: 404 });
+        }
         if (head.ok) {
           lazyJit.grouped = name;
           log(`JIT cache: ${name} (${((Number(head.headers.get('content-length')) || 0) / 1048576).toFixed(1)} MB, merged modules) is loaded by the engine itself; ?jitcache=flat uses the one-block-per-module cache instead`, 'jit');
@@ -1313,7 +1331,7 @@
     }
     navigator.serviceWorker?.addEventListener('controllerchange', () => log('Service worker changed', 'page'));
 
-    log('Build 20261215p (Boxedwine 26R2, Wine 11 image)', 'env');
+    log('Build 20261215q (Boxedwine 26R2, Wine 11 image)', 'env');
     log(`Browser: ${navigator.userAgent}`, 'env');
     log(`Device: memory class ${LOW_MEMORY_DEVICE ? 'low' : 'normal'}, deviceMemory ${DEVICE_MEMORY_GB ? `${DEVICE_MEMORY_GB} GB` : 'not given'}, pointer ${COARSE_POINTER ? 'coarse (touch)' : 'fine (mouse)'}, fullscreen ${document.fullscreenEnabled ? 'yes' : 'no'}, wake lock ${navigator.wakeLock ? 'yes' : 'no'}, cache files for engine ${JIT_FILE_VARIANT}`, 'env');
     log(`URL${location.href}; screen ${innerWidth}x${innerHeight} @${devicePixelRatio}x; touch points ${navigator.maxTouchPoints}`, 'env');
