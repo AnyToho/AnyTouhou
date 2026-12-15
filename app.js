@@ -28,6 +28,7 @@
   //                   jitLegacyNoTailO3 is jitLegacyNoTail with the engine's own code compiled harder (-O3); it uses the same JIT cache.
   //                   jitLegacyNoTailProf is jitLegacyNoTail with the engine's timing counters on: it logs a long "[WASM JIT profile]" line every 5 seconds and runs without the JIT cache (the cache does not fit it), so expect a slow start.
   //                   jitLegacy is picked automatically in browsers without the newer exception format (Safari before 18.4).
+  //   watch=off       switch off the page's own diagnostics (stall watch, [jit] lines, memory report), to see whether they cost any speed
   //   glthread=0      draw Direct3D on the main thread instead of the engine's GL thread
   //   autopilot=1     hide the picture and play by itself (menus, then shooting and moving about) for autominutes=N minutes (default 4) after autowait=N seconds (default 45); for recording the JIT cache without watching
   //   record=1        record the JIT cache; a button then saves a Wine-only copy (see saveJitCache)
@@ -86,6 +87,7 @@
   // The base image's full registry makes Wine start differently and Safari kills the tab
   // on the iPad. reg=full is the test switch for the old behaviour.
   const REG_SOUND = !REG_MINIMAL && PAGE_PARAMS.get('reg') !== 'full';
+  const WATCH_OFF = PAGE_PARAMS.get('watch') === 'off'; // test switch: none of the page's own diagnostics run (for comparing speed with and without them)
   const AUTOPILOT = PAGE_PARAMS.get('autopilot') === '1'; // test switch: hide the picture and play by itself
   const D3D8WRAP = (() => { // Direct3D 8 wrapper in front of the emulator's d3d8.dll: merge is the default; d3d8wrap=off starts without it
     const value = PAGE_PARAMS.get('d3d8wrap');
@@ -109,7 +111,7 @@
     'front.anm', 'music01.anm', 'music02.anm', 'replay00.anm', 'result01.anm', 'text.anm',
     'title01.anm', 'title01s.anm', 'title04.anm', 'title04s.anm',
   ];
-  const BUILD_ID = '20261215u';
+  const BUILD_ID = '20261215v';
 
   // Fetches one file of the site as bytes; null when it is not there.
   async function fetchSiteBytes(url) {
@@ -1368,7 +1370,7 @@
     }
     navigator.serviceWorker?.addEventListener('controllerchange', () => log('Service worker changed', 'page'));
 
-    log('Build 20261215u (Boxedwine 26R2, Wine 11 image)', 'env');
+    log('Build 20261215v (Boxedwine 26R2, Wine 11 image)', 'env');
     log(`Browser: ${navigator.userAgent}`, 'env');
     log(`Device: memory class ${LOW_MEMORY_DEVICE ? 'low' : 'normal'}, deviceMemory ${DEVICE_MEMORY_GB ? `${DEVICE_MEMORY_GB} GB` : 'not given'}, pointer ${COARSE_POINTER ? 'coarse (touch)' : 'fine (mouse)'}, fullscreen ${document.fullscreenEnabled ? 'yes' : 'no'}, wake lock ${navigator.wakeLock ? 'yes' : 'no'}, cache files for engine ${JIT_FILE_VARIANT}`, 'env');
     log(`URL${location.href}; screen ${innerWidth}x${innerHeight} @${devicePixelRatio}x; touch points ${navigator.maxTouchPoints}`, 'env');
@@ -3412,7 +3414,7 @@
       $('run-exe').addEventListener('click', () => { autopilotStop = false; runAutopilot(); });
       $('stop').addEventListener('click', () => { autopilotStop = true; });
     }
-    startMemoryReporter();
+    if (!WATCH_OFF) startMemoryReporter();
 
     // iPad Safari: the file dialog must be opened directly from a tap.
     $('pick-zip').addEventListener('click', () => $('zip').click());
@@ -3442,6 +3444,7 @@
   }
 
   startLogging();
-  startStallWatch();
+  if (WATCH_OFF) log('Page diagnostics are off (?watch=off): no stall watch, no [jit] new-code lines, no memory report. Only the engine\'s own lines and the d3d8wrap lines are logged.', 'env');
+  else startStallWatch();
   init();
 })();
