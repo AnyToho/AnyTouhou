@@ -28,7 +28,7 @@
   //                   jitLegacyNoTailO3 is jitLegacyNoTail with the engine's own code compiled harder (-O3); it uses the same JIT cache.
   //                   jitLegacyNoTailProf is jitLegacyNoTail with the engine's timing counters on: it logs a long "[WASM JIT profile]" line every 5 seconds and runs without the JIT cache (the cache does not fit it), so expect a slow start.
   //                   jitLegacy is picked automatically in browsers without the newer exception format (Safari before 18.4).
-  //   jitkeep=1       with the merged JIT cache, keep the engine's copies of blocks it translates during play (memory + storage), as before 20261216a
+  //   jitkeep=1       with the merged JIT cache, keep the engine's copies of blocks it translates during play (memory + storage), as before 20261216b
   //   watch=off       switch off the page's own diagnostics (stall watch, [jit] lines, memory report), to see whether they cost any speed
   //   glthread=0      draw Direct3D on the main thread instead of the engine's GL thread
   //   autopilot=1     hide the picture and play by itself (menus, then shooting and moving about) for autominutes=N minutes (default 4) after autowait=N seconds (default 45); for recording the JIT cache without watching
@@ -112,7 +112,7 @@
     'front.anm', 'music01.anm', 'music02.anm', 'replay00.anm', 'result01.anm', 'text.anm',
     'title01.anm', 'title01s.anm', 'title04.anm', 'title04s.anm',
   ];
-  const BUILD_ID = '20261216a';
+  const BUILD_ID = '20261216b';
 
   // Fetches one file of the site as bytes; null when it is not there.
   async function fetchSiteBytes(url) {
@@ -159,7 +159,8 @@
   const D3D8WRAP_ZIP = D3D8WRAP ? `d3d8wrap-${BREAKS ? 'breaks' : D3D8WRAP}.zip` : ''; // overlay: C:/webgl/d3d8.dll (the wrapper), d3d8_real.dll (the original) and C:/d3d8wrap.cfg
   if (AUTOPILOT) document.documentElement.classList.add('blind');
   const ENGINE_BASE = { multiThreadedJit: 'boxedwine', jitLegacy: 'boxedwine-jit-legacy', jitLegacyNoTail: 'boxedwine-jit-legacy-notail', releaseLegacy: 'boxedwine-release-legacy', jitLegacyNoTailO3: 'boxedwine-jit-legacy-notail-o3', jitLegacyNoTailProf: 'boxedwine-jit-legacy-notail-prof' }[VARIANT] || `boxedwine-${VARIANT}`;
-  const ENGINE_JS = `${ENGINE_BASE}.js`;
+  // The engine's JavaScript glue carries AnyTouhou patches (shared JIT cache groups, 20261216b), so it is fetched per build.
+  const ENGINE_JS = `${ENGINE_BASE}.js?v=${BUILD_ID}`;
   // Each engine build gets its own JIT cache file; the page asks for that one first (see the fetch hook).
   // ?jitfrom=<engine> is a test switch: use the cache files made for another engine build (they only exist for
   // jitLegacyNoTail so far). The page checks nothing about whether they fit, so try it on a spare run first.
@@ -1109,11 +1110,21 @@
     if (sized) guestRam = Number(sized[1]) * ({ KB: 1024, MB: 1048576, GB: 1073741824 })[sized[2]];
     const files = fsUsage();
     const jitBytes = jitMem ? jitMem.merged : 0;
+    // Merged JIT cache: the engine compiles a group's module the first time the game needs one of its blocks.
+    let cacheBytes = 0, cacheGroups = 0, cacheAll = 0;
+    try {
+      const manifest = engine && engine.wasmJitGroupedManifest;
+      const compiled = engine && engine.wasmJitGroupModules;
+      if (manifest && manifest.groups) {
+        cacheAll = manifest.groups.length;
+        if (compiled) for (const g of manifest.groups) if (compiled.has(g.path)) { cacheBytes += g.wasmBytes || 0; cacheGroups++; }
+      }
+    } catch { /* no cache */ }
     const jsHeap = performance.memory ? performance.memory.usedJSHeapSize : 0; // Chrome only
     const lazy = Dock.installer && Dock.installer.lazy ? Dock.installer.lazy : null;
     if (lazy) lazy.update();
     const lazyBytes = lazy ? lazy.stats.residentBytes : 0;
-    const total = (guestRam || heap) + (files ? files.game + files.other : 0) + lazyBytes + jitBytes; // the JS heap already contains typed arrays such as the files, so it is shown but not added
+    const total = (guestRam || heap) + (files ? files.game + files.other : 0) + lazyBytes + jitBytes + cacheBytes; // the JS heap already contains typed arrays such as the files, so it is shown but not added
     memPeak = Math.max(memPeak, total);
     if (now - memDiskAt > 10000 && navigator.storage && navigator.storage.estimate) {
       memDiskAt = now;
@@ -1126,7 +1137,9 @@
     if (!force && Math.abs(total - memLastTotal) < 8 * 1048576 && now - memLastAt < 10000) return;
     memLastTotal = total;
     memLastAt = now;
-    const parts = [`added up ${MB(total)} (highest ${MB(memPeak)})`];
+    // 2026-12-16 iPad panic report: the tab really used 1.65 GB while this line said 697 MB. The browser's machine code
+    // for the JIT's WebAssembly (often several times its size) and the browser's own overhead cannot be measured here.
+    const parts = [`added up ${MB(total)} (highest ${MB(memPeak)}; the browser's real use is higher, see the start of the report)`];
     parts.push(guestRam
       ? `emulated RAM in use ${MB(guestRam)} (reserved ${MB(heap)})`
       : `emulator memory reserved ${engine ? MB(heap) : 'not started'}`);
@@ -1143,6 +1156,7 @@
         + `${st.failures ? `, ${st.failures} FAILED` : ''})`);
     }
     if (jitMem) parts.push(`JIT code ${MB(jitBytes)} in ${jitMem.live} groups (${jitMem.blocks} blocks)`);
+    if (cacheAll) parts.push(`JIT cache code ${MB(cacheBytes)} (${cacheGroups} of ${cacheAll} groups in use)`);
     if (jsHeap) parts.push(`JS heap ${MB(jsHeap)} (Chrome; includes the files above)`);
     if (memChrome) {
       const kinds = {};
@@ -1159,7 +1173,9 @@
 
   function startMemoryReporter() {
     log('Memory report: most browsers (Safari and Firefox for sure) cannot tell a page its total memory, so these numbers are added up from what is measurable. '
-      + 'The real total is higher (browser overhead and the machine code made from the JIT are not counted).', 'memory');
+      + 'The real total is higher (browser overhead and the machine code made from the JIT are not counted). '
+      + 'Example: on an iPad (A12, Safari 18.2) the tab used 1.65 GB while this report said 697 MB, '
+      + 'so count on roughly 2-2.5x the added-up number. JIT code here is WebAssembly; the browser keeps it and makes machine code from it.', 'memory');
     memorySample(true);
     memTimer = setInterval(() => { const t0 = performance.now(); try { memorySample(false); } catch (error) { /* a failed sample is skipped */ } stallWatch.mark('memory count', t0); }, 2000);
   }
@@ -1408,7 +1424,7 @@
     }
     navigator.serviceWorker?.addEventListener('controllerchange', () => log('Service worker changed', 'page'));
 
-    log('Build 20261216a (Boxedwine 26R2, Wine 11 image)', 'env');
+    log('Build 20261216b (Boxedwine 26R2, Wine 11 image)', 'env');
     log(`Browser: ${navigator.userAgent}`, 'env');
     log(`Device: memory class ${LOW_MEMORY_DEVICE ? 'low' : 'normal'}, deviceMemory ${DEVICE_MEMORY_GB ? `${DEVICE_MEMORY_GB} GB` : 'not given'}, pointer ${COARSE_POINTER ? 'coarse (touch)' : 'fine (mouse)'}, fullscreen ${document.fullscreenEnabled ? 'yes' : 'no'}, wake lock ${navigator.wakeLock ? 'yes' : 'no'}, cache files for engine ${JIT_FILE_VARIANT}`, 'env');
     log(`URL${location.href}; screen ${innerWidth}x${innerHeight} @${devicePixelRatio}x; touch points ${navigator.maxTouchPoints}`, 'env');
