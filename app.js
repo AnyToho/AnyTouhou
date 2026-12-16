@@ -29,6 +29,7 @@
   //                   jitLegacyNoTailProf is jitLegacyNoTail with the engine's timing counters on: it logs a long "[WASM JIT profile]" line every 5 seconds and runs without the JIT cache (the cache does not fit it), so expect a slow start.
   //                   jitLegacy is picked automatically in browsers without the newer exception format (Safari before 18.4).
   //   jitkeep=1       with the merged JIT cache, keep the engine's copies of blocks it translates during play (memory + storage), as before 20261216c
+  //   jitshare=1      engines jit and jitLegacy also use the merged JIT cache recorded on jitLegacyNoTail (default before 20261216d; off now because it gave rougher frame pacing on Android)
   //   watch=off       switch off the page's own diagnostics (stall watch, [jit] lines, memory report), to see whether they cost any speed
   //   glthread=0      draw Direct3D on the main thread instead of the engine's GL thread
   //   autopilot=1     hide the picture and play by itself (menus, then shooting and moving about) for autominutes=N minutes (default 4) after autowait=N seconds (default 45); for recording the JIT cache without watching
@@ -112,7 +113,7 @@
     'front.anm', 'music01.anm', 'music02.anm', 'replay00.anm', 'result01.anm', 'text.anm',
     'title01.anm', 'title01s.anm', 'title04.anm', 'title04s.anm',
   ];
-  const BUILD_ID = '20261216c';
+  const BUILD_ID = '20261216d';
 
   // Fetches one file of the site as bytes; null when it is not there.
   async function fetchSiteBytes(url) {
@@ -166,7 +167,11 @@
   // jitLegacyNoTail so far). The page checks nothing about whether they fit, so try it on a spare run first.
   const JIT_FILE_VARIANT = ENGINE_VARIANTS.includes(PAGE_PARAMS.get('jitfrom')) ? PAGE_PARAMS.get('jitfrom') : VARIANT;
   const SHARED_CACHE_SOURCE = 'jitLegacyNoTail'; // the engine build the merged caches were recorded on
-  const SHARED_CACHE_VARIANTS = ['jit', 'jitLegacy', 'jitLegacyNoTailO3']; // single-thread builds that can use them as well
+  // Builds that use those caches as well. jitLegacyNoTailO3 makes the same kind of code (no tail calls), so it always
+  // does. jit and jitLegacy only with ?jitshare=1: they make faster tail-call code themselves, and on a Galaxy S25 FE
+  // (Chrome 154) the borrowed no-tail-call code gave rougher frame pacing (71.7% of frames on time against 77.8%
+  // without it, same build 20261216c; build 14n without a cache: 78.9%), at the cost of about twice the live code.
+  const SHARED_CACHE_VARIANTS = ['jitLegacyNoTailO3', ...(PAGE_PARAMS.get('jitshare') === '1' ? ['jit', 'jitLegacy'] : [])];
   const JIT_CACHE_FILE = `wasm-jit-modules-${JIT_FILE_VARIANT}.zip`;
   const ENGINE_WASM = `${ENGINE_BASE}.wasm?v=${BUILD_ID}`; // must always match its .js (AnyTouhou-patched engines since 20261216c)
   const SHELL_JS = 'boxedwine-shell.js'; // loaded by index.html
@@ -1424,7 +1429,7 @@
     }
     navigator.serviceWorker?.addEventListener('controllerchange', () => log('Service worker changed', 'page'));
 
-    log('Build 20261216c (Boxedwine 26R2, Wine 11 image)', 'env');
+    log('Build 20261216d (Boxedwine 26R2, Wine 11 image)', 'env');
     log(`Browser: ${navigator.userAgent}`, 'env');
     log(`Device: memory class ${LOW_MEMORY_DEVICE ? 'low' : 'normal'}, deviceMemory ${DEVICE_MEMORY_GB ? `${DEVICE_MEMORY_GB} GB` : 'not given'}, pointer ${COARSE_POINTER ? 'coarse (touch)' : 'fine (mouse)'}, fullscreen ${document.fullscreenEnabled ? 'yes' : 'no'}, wake lock ${navigator.wakeLock ? 'yes' : 'no'}, cache files for engine ${JIT_FILE_VARIANT}`, 'env');
     log(`URL${location.href}; screen ${innerWidth}x${innerHeight} @${devicePixelRatio}x; touch points ${navigator.maxTouchPoints}`, 'env');
@@ -1848,6 +1853,50 @@
     releaseLock = null;
   }
 
+  // "Use this tab instead": another tab of this site (often an old one left open in the background) holds the lock.
+  // Ask it over a BroadcastChannel to reload itself, which ends its game and frees the lock, then wait for the lock.
+  // A tab that is in the middle of installing says no, because cutting an install short would leave it half done.
+  let installing = false;
+  const tabChannel = typeof BroadcastChannel === 'function' ? new BroadcastChannel('anytouhou-tabs') : null;
+  if (tabChannel) {
+    tabChannel.onmessage = (event) => {
+      const message = event.data || {};
+      if (message.type !== 'takeover' || !releaseLock) return;
+      if (installing) {
+        tabChannel.postMessage({ type: 'busy', id: message.id });
+        log('Another tab asked to take over, but this tab is installing a game, so it keeps going.', 'app');
+        return;
+      }
+      log('Another tab took over the game. This tab stops its game and reloads.', 'app');
+      try { storeLog(); } catch { /* ignore */ }
+      setTimeout(() => location.reload(), 300);
+    };
+  }
+
+  async function acquireLockOrTakeOver(what) {
+    if (await acquireLock()) return true;
+    if (!tabChannel || !navigator.locks) return false;
+    const ok = window.confirm(`Another tab of this site is ${what}. Stop it there and use this tab instead?\n\n`
+      + 'The game in the other tab ends (its saved files stay). Press Cancel to keep it.');
+    if (!ok) return false;
+    const id = `${Date.now()}-${Math.random()}`;
+    let busy = false;
+    const onBusy = (event) => { if (event.data?.type === 'busy' && event.data.id === id) busy = true; };
+    tabChannel.addEventListener('message', onBusy);
+    try {
+      setStatus('Asking the other tab to stop…');
+      tabChannel.postMessage({ type: 'takeover', id });
+      for (let waited = 0; waited < 15000 && !busy; waited += 500) {
+        await new Promise((resolve) => setTimeout(resolve, 500));
+        if (await acquireLock()) { log('Took over from the other tab.', 'app'); return true; }
+      }
+      if (busy) throw new Error('The other tab is installing a game. Let it finish, then try again.');
+      return false;
+    } finally {
+      tabChannel.removeEventListener('message', onBusy);
+    }
+  }
+
   function keepReport(report) {
     lastReport = report;
     try { localStorage.setItem(REPORT_KEY, JSON.stringify(report)); } catch { /* ignore */ }
@@ -2036,7 +2085,7 @@
     $('launch').disabled = true;
     try {
       await startup;
-      if (!(await acquireLock())) throw new Error('Another tab is using the game. Close it first.');
+      if (!(await acquireLockOrTakeOver('using the game'))) throw new Error('Another tab is using the game. Close it first.');
       await library.destroy();
       const names = new Set([GAME_DRIVE, WINE_ROOT]);
       for (const db of (await indexedDB.databases?.()) || []) {
@@ -2743,12 +2792,14 @@
 
     try {
       await startup;
-      if (!(await acquireLock())) {
+      if (!(await acquireLockOrTakeOver('installing or running a game'))) {
         throw new Error('Another tab of this site is installing or running a game. Close it first.');
       }
 
       if (selection || savedGame?.legacy) {
-        const installed = await runInstall();
+        installing = true;
+        let installed;
+        try { installed = await runInstall(); } finally { installing = false; }
         // Start the emulator on a fresh page, without the install's leftover memory.
         try { sessionStorage.setItem(NOTICE_KEY, `Installed and verified ${installed.name}. Tap Launch to play.`); } catch { /* ignore */ }
         // A reload would cut the base image download short and restart it from zero.
