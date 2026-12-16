@@ -28,6 +28,7 @@
   //                   jitLegacyNoTailO3 is jitLegacyNoTail with the engine's own code compiled harder (-O3); it uses the same JIT cache.
   //                   jitLegacyNoTailProf is jitLegacyNoTail with the engine's timing counters on: it logs a long "[WASM JIT profile]" line every 5 seconds and runs without the JIT cache (the cache does not fit it), so expect a slow start.
   //                   jitLegacy is picked automatically in browsers without the newer exception format (Safari before 18.4).
+  //   jitkeep=1       with the merged JIT cache, keep the engine's copies of blocks it translates during play (memory + storage), as before 20261216a
   //   watch=off       switch off the page's own diagnostics (stall watch, [jit] lines, memory report), to see whether they cost any speed
   //   glthread=0      draw Direct3D on the main thread instead of the engine's GL thread
   //   autopilot=1     hide the picture and play by itself (menus, then shooting and moving about) for autominutes=N minutes (default 4) after autowait=N seconds (default 45); for recording the JIT cache without watching
@@ -111,7 +112,7 @@
     'front.anm', 'music01.anm', 'music02.anm', 'replay00.anm', 'result01.anm', 'text.anm',
     'title01.anm', 'title01s.anm', 'title04.anm', 'title04s.anm',
   ];
-  const BUILD_ID = '20261215v';
+  const BUILD_ID = '20261216a';
 
   // Fetches one file of the site as bytes; null when it is not there.
   async function fetchSiteBytes(url) {
@@ -334,6 +335,42 @@
     delete(key) { const was = this.pending.delete(key); return super.delete(key) || was; }
 
     clear() { super.clear(); } // the stored blocks stay; the shell clears the Map once at start-up
+  }
+
+  // Merged cache, normal play (not ?record=1): with a cache loaded the engine runs in its "persistence" mode, and in
+  // that mode it keeps a copy of every block it translates during play in a JavaScript map AND writes it into
+  // browser storage. Both only serve a later export (record mode); the storage copy is even wiped at the next start.
+  // On the iPad (2026-12-16 kernel panic: no free RAM, 400 MB free storage) that was ~70 MB of memory that is never
+  // freed and ~70 MB of storage writes per session. With the merged cache the map holds nothing else (the shell
+  // imports 0 single blocks into it), so here it keeps nothing, and the store is not written once play has begun.
+  // ?jitkeep=1 keeps the engine's own behaviour, to compare.
+  const JIT_KEEP = PAGE_PARAMS.get('jitkeep') === '1';
+  const jitNoKeep = { dropped: 0, droppedBytes: 0, live: false };
+  function installGroupedNoKeep() {
+    if (JIT_KEEP || RECORDING || typeof Module === 'undefined') return;
+    class NoKeepMap extends Map {
+      set(key, value) {
+        jitNoKeep.live = true;
+        jitNoKeep.dropped++;
+        jitNoKeep.droppedBytes += (value && value.byteLength) || 0;
+        return this;
+      }
+    }
+    const map = new NoKeepMap();
+    Object.defineProperty(Module, 'wasmJitCache', {
+      configurable: true,
+      enumerable: true,
+      get: () => map,
+      set: (value) => { if (value instanceof Map) for (const [k, v] of value) Map.prototype.set.call(map, k, v); },
+    });
+    let db = null;
+    Object.defineProperty(Module, 'wasmJitDb', {
+      configurable: true,
+      enumerable: true,
+      get: () => (jitNoKeep.live ? null : db),   // the shell clears the store at start-up; nothing is written during play
+      set: (value) => { db = value; },
+    });
+    log('JIT cache: blocks translated during play are not kept in memory or written to browser storage (?jitkeep=1 keeps them)', 'jit');
   }
 
   function installLazyJitMap(map) {
@@ -608,6 +645,7 @@
         }
         if (head.ok) {
           lazyJit.grouped = name;
+          installGroupedNoKeep();
           log(`JIT cache: ${name} (${((Number(head.headers.get('content-length')) || 0) / 1048576).toFixed(1)} MB, merged modules) is loaded by the engine itself; ?jitcache=flat uses the one-block-per-module cache instead`, 'jit');
           return;
         }
@@ -1370,7 +1408,7 @@
     }
     navigator.serviceWorker?.addEventListener('controllerchange', () => log('Service worker changed', 'page'));
 
-    log('Build 20261215v (Boxedwine 26R2, Wine 11 image)', 'env');
+    log('Build 20261216a (Boxedwine 26R2, Wine 11 image)', 'env');
     log(`Browser: ${navigator.userAgent}`, 'env');
     log(`Device: memory class ${LOW_MEMORY_DEVICE ? 'low' : 'normal'}, deviceMemory ${DEVICE_MEMORY_GB ? `${DEVICE_MEMORY_GB} GB` : 'not given'}, pointer ${COARSE_POINTER ? 'coarse (touch)' : 'fine (mouse)'}, fullscreen ${document.fullscreenEnabled ? 'yes' : 'no'}, wake lock ${navigator.wakeLock ? 'yes' : 'no'}, cache files for engine ${JIT_FILE_VARIANT}`, 'env');
     log(`URL${location.href}; screen ${innerWidth}x${innerHeight} @${devicePixelRatio}x; touch points ${navigator.maxTouchPoints}`, 'env');
