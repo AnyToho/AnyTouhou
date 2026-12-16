@@ -28,7 +28,7 @@
   //                   jitLegacyNoTailO3 is jitLegacyNoTail with the engine's own code compiled harder (-O3); it uses the same JIT cache.
   //                   jitLegacyNoTailProf is jitLegacyNoTail with the engine's timing counters on: it logs a long "[WASM JIT profile]" line every 5 seconds and runs without the JIT cache (the cache does not fit it), so expect a slow start.
   //                   jitLegacy is picked automatically in browsers without the newer exception format (Safari before 18.4).
-  //   jitkeep=1       with the merged JIT cache, keep the engine's copies of blocks it translates during play (memory + storage), as before 20261216b
+  //   jitkeep=1       with the merged JIT cache, keep the engine's copies of blocks it translates during play (memory + storage), as before 20261216c
   //   watch=off       switch off the page's own diagnostics (stall watch, [jit] lines, memory report), to see whether they cost any speed
   //   glthread=0      draw Direct3D on the main thread instead of the engine's GL thread
   //   autopilot=1     hide the picture and play by itself (menus, then shooting and moving about) for autominutes=N minutes (default 4) after autowait=N seconds (default 45); for recording the JIT cache without watching
@@ -112,7 +112,7 @@
     'front.anm', 'music01.anm', 'music02.anm', 'replay00.anm', 'result01.anm', 'text.anm',
     'title01.anm', 'title01s.anm', 'title04.anm', 'title04s.anm',
   ];
-  const BUILD_ID = '20261216b';
+  const BUILD_ID = '20261216c';
 
   // Fetches one file of the site as bytes; null when it is not there.
   async function fetchSiteBytes(url) {
@@ -159,7 +159,7 @@
   const D3D8WRAP_ZIP = D3D8WRAP ? `d3d8wrap-${BREAKS ? 'breaks' : D3D8WRAP}.zip` : ''; // overlay: C:/webgl/d3d8.dll (the wrapper), d3d8_real.dll (the original) and C:/d3d8wrap.cfg
   if (AUTOPILOT) document.documentElement.classList.add('blind');
   const ENGINE_BASE = { multiThreadedJit: 'boxedwine', jitLegacy: 'boxedwine-jit-legacy', jitLegacyNoTail: 'boxedwine-jit-legacy-notail', releaseLegacy: 'boxedwine-release-legacy', jitLegacyNoTailO3: 'boxedwine-jit-legacy-notail-o3', jitLegacyNoTailProf: 'boxedwine-jit-legacy-notail-prof' }[VARIANT] || `boxedwine-${VARIANT}`;
-  // The engine's JavaScript glue carries AnyTouhou patches (shared JIT cache groups, 20261216b), so it is fetched per build.
+  // The engine's JavaScript glue carries AnyTouhou patches (shared JIT cache groups, 20261216c), so it is fetched per build.
   const ENGINE_JS = `${ENGINE_BASE}.js?v=${BUILD_ID}`;
   // Each engine build gets its own JIT cache file; the page asks for that one first (see the fetch hook).
   // ?jitfrom=<engine> is a test switch: use the cache files made for another engine build (they only exist for
@@ -168,7 +168,7 @@
   const SHARED_CACHE_SOURCE = 'jitLegacyNoTail'; // the engine build the merged caches were recorded on
   const SHARED_CACHE_VARIANTS = ['jit', 'jitLegacy', 'jitLegacyNoTailO3']; // single-thread builds that can use them as well
   const JIT_CACHE_FILE = `wasm-jit-modules-${JIT_FILE_VARIANT}.zip`;
-  const ENGINE_WASM = `${ENGINE_BASE}.wasm`;
+  const ENGINE_WASM = `${ENGINE_BASE}.wasm?v=${BUILD_ID}`; // must always match its .js (AnyTouhou-patched engines since 20261216c)
   const SHELL_JS = 'boxedwine-shell.js'; // loaded by index.html
   const ROOT_ZIP = 'boxedwine.zip';      // name the engine sees
   const ROOT_ZIP_URL = 'https://huggingface.co/datasets/AnyToho/boxedwine-base/resolve/main/TinyCore15Wine11.0-web-ja.zip';
@@ -1424,7 +1424,7 @@
     }
     navigator.serviceWorker?.addEventListener('controllerchange', () => log('Service worker changed', 'page'));
 
-    log('Build 20261216b (Boxedwine 26R2, Wine 11 image)', 'env');
+    log('Build 20261216c (Boxedwine 26R2, Wine 11 image)', 'env');
     log(`Browser: ${navigator.userAgent}`, 'env');
     log(`Device: memory class ${LOW_MEMORY_DEVICE ? 'low' : 'normal'}, deviceMemory ${DEVICE_MEMORY_GB ? `${DEVICE_MEMORY_GB} GB` : 'not given'}, pointer ${COARSE_POINTER ? 'coarse (touch)' : 'fine (mouse)'}, fullscreen ${document.fullscreenEnabled ? 'yes' : 'no'}, wake lock ${navigator.wakeLock ? 'yes' : 'no'}, cache files for engine ${JIT_FILE_VARIANT}`, 'env');
     log(`URL${location.href}; screen ${innerWidth}x${innerHeight} @${devicePixelRatio}x; touch points ${navigator.maxTouchPoints}`, 'env');
