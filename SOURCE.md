@@ -1,0 +1,90 @@
+# Source code for the engine builds
+
+AnyTouhou has three layers, each with its own license:
+
+1. **AnyTouhou's own code** (the page, installer, archive reader, thcrap code, `d3d8wrap`, `d3d8adaptive`,
+   `d3d8breaks`, `engine-patches/`): GPL-2.0-or-later, Copyright (c) 2026 AnyToho. Source is this repository.
+2. **Upstream software that AnyTouhou runs on**: Boxedwine (GPL-2.0-or-later), Wine 11.0 with Boxedwine's
+   patches (LGPL-2.1-or-later), the Tiny Core Linux 15 userland and its libraries (GPL, LGPL, MIT, BSD and
+   others) and the Noto Sans font (SIL OFL 1.1). Each stays under its own license; where AnyToho
+   changed one (the Boxedwine patches in `engine-patches/`) the change is listed there. Source: below.
+3. **Third-party content**: translation data (CC BY-SA 4.0 for the Touhou Patch Center English text; no license
+   found for the nmlgc patch data) and the games themselves (ZUN / Team Shanghai Alice, never included).
+   See `THIRD_PARTY_NOTICES.md`.
+
+The `boxedwine*.js` and `boxedwine*.wasm` files in this repository are builds of Boxedwine
+(GPL-2.0-or-later, https://github.com/danoon2/Boxedwine). This page says where the corresponding
+source is, as the GPL requires.
+
+- **Upstream source:** https://github.com/danoon2/Boxedwine at commit
+  `0fa70a84992fb5bf638f05eaf889e0b465282d90`, built with Emscripten 5.0.7.
+- **Build recipes:** https://github.com/AnyToho/AnyTouhou_Engine. Branch `main` has the plain build
+  workflows. Branch `variants` has the workflow that applies our patch and builds the three
+  patched engines (outputs on branch `variants-out`). The earlier unpatched builds came from the
+  same workflow files, run in the repository Eywkzuum/AnyTouhou-Engine.
+- **Our changes to Boxedwine:** `engine-patches/` in this repository. It lists each change, its
+  date and the files it affects: one C++ patch applied before building, and one script applied to
+  the built `.js` glue files.
+- **`boxedwine-shell.js`** is unchanged from the upstream commit.
+
+| Engine file here | Built from |
+|---|---|
+| `boxedwine.js/.wasm` | upstream commit, target `multiThreadedJit`, no changes |
+| `boxedwine-multiThreaded.*`, `boxedwine-release.*`, `boxedwine-release-legacy.*` | upstream commit, no source changes (build flags only) |
+| `boxedwine-jit.*`, `boxedwine-jit-legacy.*`, `boxedwine-jit-legacy-notail.*` | upstream commit + `engine-patches/0001-...patch`; the `.js` files also have `share_groups.py` applied |
+| `boxedwine-jit-legacy-notail-o3.*`, `-prof.*` | test builds of the single-thread JIT with other build flags (no C++ patch); the `.js` files have `share_groups.py` applied |
+
+- **`d3d8wrap/`** is the source of the proxy Direct3D 8 library (see its README).
+  **`d3d8adaptive/`** and **`d3d8breaks/`** hold the source of the add-on libraries, with build scripts.
+- **Everything else** (the page, installer, archive reader, thcrap code) is plain source and needs no build.
+
+## The Wine and Tiny Core base image
+
+The page downloads `TinyCore15Wine11.0-web-ja.zip` (hosted at
+https://huggingface.co/datasets/AnyToho/boxedwine-base). It is Boxedwine's published Wine 11.0 web image
+(Tiny Core Linux 15 userland plus Wine 11.0, filesystem revision 48) with one addition by AnyToho: a
+Japanese font and 24 Japanese locale files. Nothing else in it was changed. `IMAGE_COMPONENTS.md` lists
+its main components with the versions found in the image, their licenses and where their source is.
+
+**Written offer.** For every program or library in that image that is licensed under the GPL or LGPL,
+AnyToho will give you, on request (open an issue on this repository), the complete corresponding source
+code for the exact version in the image, or the link to where the unmodified upstream source of that
+version is published. This offer is valid for three years from the date a file was last distributed.
+This covers Wine as built for the image, which means Wine 11.0 **plus Boxedwine's own patches to
+it**, not only an upstream Wine checkout.
+
+- Boxedwine commit that released the image's filesystem revision 48:
+  **`0fa70a84992fb5bf638f05eaf889e0b465282d90`** ("Release Wine 11 filesystems v48 with packed RGB565
+  transfers", 2026-11-24), https://github.com/danoon2/Boxedwine/tree/0fa70a84992fb5bf638f05eaf889e0b465282d90 .
+  Its `tools/buildWine/webgl_filesystems.json` has the manifest id
+  `wine11-webgl-filesystems-v48-rgb565-transfers-20261124` and names the Wine commit
+  `db11d0fe6a169c457e23d007e20404643d067aa8`.
+- How this was checked (2026-12-17): the SHA-256 of ten files in the image (the eight WebGL DLLs under
+  `home/username/.wine/drive_c/webgl/`, `lib/libGL.so.1` and `lib/libGLESv2.so.2`) equals the values in
+  that manifest. The image's other contents were not compared one by one.
+- Boxedwine's patches to Wine are `tools/buildWine/patches/` (67 files at that commit). The build recipes are
+  `tools/buildWine/build_wine.py` and `build_media_base.py`; the OpenGL stub libraries come from
+  `tools/fs_passthrough/`. These folders at that commit are also kept in this repository, so they do not
+  depend on GitHub keeping the history: `source-mirror/boxedwine-0fa70a84-build-sources.tar.xz`
+  (see `source-mirror/README.md`; Boxedwine is GPL-2.0, its `license.txt` is included).
+- Upstream Wine 11.0 itself, BusyBox, glibc and the other Tiny Core sources are **not** mirrored here; they are
+  covered by the written offer above.
+
+The written offer in this file has not been reviewed by a lawyer. A link to upstream is not always enough on
+its own for a modified component, so the safest form is to ship or host the exact source next to the binaries.
+Upstream locations: Tiny Core 15 sources (BusyBox, kernel, toolchain) in the `src/` folder of the
+Tiny Core 15.x x86 release (http://tinycorelinux.net/15.x/x86/release/src/), Wine 11.0 at
+https://www.winehq.org/ (commit `db11d0fe6a169c457e23d007e20404643d067aa8`), glibc and GCC at
+https://ftp.gnu.org/gnu/, and the other libraries from their own projects.
+
+## Direct3D 8 wrapper zips
+
+| Zip | Source here |
+|---|---|
+| `d3d8wrap-merge.zip` | `d3d8wrap/` (build q; rebuilt and compared, see its README) |
+| `d3d8wrap-adaptive.zip` | `d3d8adaptive/` (rebuilds to the shipped DLL except 3 timestamp bytes) |
+| `d3d8wrap-breaks.zip` | `d3d8breaks/` (`sh build.sh`; rebuilt 2026-12-17 with clang 18.1.3 it matches the shipped `d3d8.dll` except 3 bytes of PE timestamp) |
+
+Each zip also contains Wine's unmodified `d3d8.dll` as `d3d8_real.dll`.
+
+If you want a source copy of something and cannot find it, open an issue on this repository.

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 AnyToho
 /*
  * AnyTouhou — install-time English patch for TH06 ("thcrap bake").
  *

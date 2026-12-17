@@ -1,0 +1,26 @@
+diff --git a/source/kernel/kmemory.cpp b/source/kernel/kmemory.cpp
+index 41f05a2..77c6c2f 100644
+--- a/source/kernel/kmemory.cpp
++++ b/source/kernel/kmemory.cpp
+@@ -549,7 +549,10 @@ KMemory::KMemory(KProcess* process) : process(process) {
+ 
+ KMemory::~KMemory() {
+     if (data) {
+-#if defined(BOXEDWINE_WASM_JIT) && defined(BOXEDWINE_MULTI_THREADED)
++        // AnyTouhou (changed 2026-12-16): release the compiled blocks of a memory that goes away (process exit) in single-threaded
++        // WASM JIT builds as well. Before, only multi-threaded builds did, and the blocks, their merged-cache
++        // instances and relocation arrays of every exited process stayed allocated for the whole session.
++#if defined(BOXEDWINE_WASM_JIT)   // AnyTouhou: single-threaded builds too
+         std::vector<void*> jitOps;
+         data->opCache.collectAllJitBlocks(jitOps);
+         jitMemoryInvalidated(this, jitOps);
+@@ -566,7 +569,8 @@ KMemory::~KMemory() {
+ void KMemory::cleanup() {
+     BOXEDWINE_CRITICAL_SECTION_WITH_MUTEX(mutex);
+     if (data) {
+-#if defined(BOXEDWINE_WASM_JIT) && defined(BOXEDWINE_MULTI_THREADED)
++        // AnyTouhou (changed 2026-12-16): see ~KMemory.
++#if defined(BOXEDWINE_WASM_JIT)   // AnyTouhou: single-threaded builds too
+         std::vector<void*> jitOps;
+         data->opCache.collectAllJitBlocks(jitOps);
+         jitMemoryInvalidated(this, jitOps);

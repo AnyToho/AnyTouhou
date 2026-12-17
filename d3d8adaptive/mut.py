@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 AnyToho
 import subprocess
 s=open('adaptive.c').read()
 M=[('ignore overlap','if (q->unbounded || g->unbounded) return 1;\n  if','if (1) return 0;\n  if'),

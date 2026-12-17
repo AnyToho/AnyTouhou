@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 AnyToho
 // d3d8breaks: sits on top of the d3d8wrap merge DLL (C:\webgl\d3d8_merge.dll) and records, while the game runs at
 // normal speed, what differs between one draw and the next. Calls are passed on unchanged.
 // World/texture transforms and TEXTUREFACTOR are left out: the merge wrapper bundles across those.
