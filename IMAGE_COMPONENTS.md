@@ -16,7 +16,7 @@ How this list was made (2026-12-17): the image was opened and its files were rea
 - **Unverified**: identified from strings in the binary only.
 
 Where the image comes from: the Boxedwine commit `0fa70a84992fb5bf638f05eaf889e0b465282d90` (see
-`SOURCE.md`; ten of the image's files were matched to that commit's manifest by SHA-256).
+`SOURCE.md`; all 15 files with a hash in that commit's manifest were matched by SHA-256; every file of the image is listed with its SHA-256 in `provenance/base-image.sha256`).
 
 ## Core system
 

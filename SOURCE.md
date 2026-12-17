@@ -59,9 +59,11 @@ it**, not only an upstream Wine checkout.
   Its `tools/buildWine/webgl_filesystems.json` has the manifest id
   `wine11-webgl-filesystems-v48-rgb565-transfers-20261124` and names the Wine commit
   `db11d0fe6a169c457e23d007e20404643d067aa8`.
-- How this was checked (2026-12-17): the SHA-256 of ten files in the image (the eight WebGL DLLs under
-  `home/username/.wine/drive_c/webgl/`, `lib/libGL.so.1` and `lib/libGLESv2.so.2`) equals the values in
-  that manifest. The image's other contents were not compared one by one.
+- How this was checked (2026-12-17): the SHA-256 of all 15 files that the manifest lists with a hash (the eight
+  WebGL DLLs under `home/username/.wine/drive_c/webgl/`, `lib/libGL.so.1`, `lib/libGLESv2.so.2`,
+  `lib/libEGL.so.1`, `etc/ld.so.cache`, `libXxf86vm.so.1`, and the GStreamer `libgstwavparse.so` and
+  `libgstavi.so`) equals the value in that manifest. `provenance/base-image.sha256` lists the SHA-256 of every
+  file in the image (4,264 files), so anyone can compare the rest against Boxedwine's published image.
 - Boxedwine's patches to Wine are `tools/buildWine/patches/` (67 files at that commit). The build recipes are
   `tools/buildWine/build_wine.py` and `build_media_base.py`; the OpenGL stub libraries come from
   `tools/fs_passthrough/`. These folders at that commit are also kept in this repository, so they do not
