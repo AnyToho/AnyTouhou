@@ -19,4 +19,8 @@ Source of the proxy `d3d8.dll` inside `d3d8wrap-merge.zip` (and the `d3d8_merge.
   without `-msse2 -mfpmath=sse`) and linked as `d3d8wrap.dll`, it reproduces that DLL byte for byte except
   3 bytes of the PE timestamp. The remaining zips are `d3d8wrap-merge` (build q, rebuilt from this source), and the
   add-on test zips `d3d8wrap-adaptive` and `d3d8wrap-breaks` (see SOURCE.md). The page's
-  `?d3d8wrap=` switch now accepts only `merge` (default), `adaptive` and `off`.
+  `?d3d8wrap=` switch accepted only `merge` (default), `adaptive` and `off` until build 20261217a.
+- Restored on 2026-12-17 (build 20261217a): `d3d8wrap-drop.zip`, for the test switch `?d3d8wrap=drop`. It is
+  `d3d8wrap-merge.zip` with one changed line in `d3d8wrap.cfg` (`mode=drop`); the `d3d8.dll` (build q) and
+  `d3d8_real.dll` inside are the same files, so nothing new has to be built. The switch now takes `merge`, `adaptive`,
+  `drop` and `off`, and the log says when a value is not known.
