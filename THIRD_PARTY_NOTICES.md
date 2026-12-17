@@ -116,6 +116,18 @@ configuration files in `thcrap/repos/` have no license found either, and the dia
 
 The data is applied in the browser to the player's own copy of the game. No game files are included in this release.
 
+## Site background picture (`bg.jpg`)
+
+- Fan art of Touhou Project characters (Reimu Hakurei, Marisa Kirisame and Youmu Konpaku), made by AnyToho
+  with the image generators PixAI and ChatGPT from AnyToho's own prompts. The generation model was not
+  recorded.
+- It is **not** covered by this repository's GPL license. Because it is AI-generated, it may not carry a
+  copyright that AnyToho could license, and AnyToho makes no promise about reuse. It is used here only as the
+  background of the site.
+- The characters belong to ZUN / Team Shanghai Alice. This is unofficial fan content made under ZUN's guidelines
+  (https://touhou-project.news/guidelines_en/).
+- The use of the image is also subject to the terms of the services that produced it.
+
 ## Touhou Project
 - Touhou Project and its games are by ZUN / Team Shanghai Alice. AnyTouhou is an unofficial fan
   project and is not affiliated with or endorsed by them.
