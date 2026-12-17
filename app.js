@@ -46,9 +46,11 @@
   //   reg=sound       test switch: overlay reg-sound.zip = the near-empty registry Wine builds itself + the MMDeviceEnumerator class, so sound works
   //   reg=minimal     test switch: hide the base image's registry so Wine builds a near-empty one (the state before build j; no sound)
   //   d3d8wrap=off     start without the Direct3D 8 wrapper (merge is the default since build 20261210c)
-  //   d3d8wrap=merge|adaptive|drop|off   the Direct3D 8 wrapper in front of the emulator's d3d8.dll (merge is the default; the game's own files stay untouched).
+  //   d3d8wrap=merge|adaptive|drop|skip4|off   the Direct3D 8 wrapper in front of the emulator's d3d8.dll (merge is the default; the game's own files stay untouched).
   //                   drop (test switch, same wrapper build as merge, d3d8wrap.cfg says mode=drop): every draw call returns at once, so the
   //                   picture is broken but the game and sound run; shows what a frame costs without drawing ("[d3d8wrap] ... dropped=N" counts them);
+  //                   skip4 (test switch, same build, d3d8wrap.cfg says mode=skip n=4): only every 4th frame is drawn (draws, Clear and Present are dropped
+  //                   in between), the game stays visible but choppy; the 3 of 4 frames without drawing show what the game itself costs;
   //                   Other values are ignored and the log says so. The older test zips (log, skip2, skip3, merge0, merge2d) were removed on 2026-12-17.
   //                   Notes on what the wrapper does:
   //                   merge: join consecutive same-state draws into one triangle list: DrawPrimitiveUP sprites, and DrawPrimitive from small
@@ -97,11 +99,11 @@
   const D3D8WRAP = (() => { // Direct3D 8 wrapper in front of the emulator's d3d8.dll: merge is the default; d3d8wrap=off starts without it
     const value = PAGE_PARAMS.get('d3d8wrap');
     if (['off', 'none', '0'].includes(value)) return '';
-    return ['merge', 'adaptive', 'drop'].includes(value) ? value : 'merge';
+    return ['merge', 'adaptive', 'drop', 'skip4'].includes(value) ? value : 'merge';
   })();
   const D3D8WRAP_IGNORED = (() => { // a ?d3d8wrap= value this build does not know; logged at start so a test never runs the default by accident
     const value = PAGE_PARAMS.get('d3d8wrap');
-    return value !== null && !['off', 'none', '0', 'merge', 'adaptive', 'drop'].includes(value) ? value : '';
+    return value !== null && !['off', 'none', '0', 'merge', 'adaptive', 'drop', 'skip4'].includes(value) ? value : '';
   })();
   // adaptive: a test layer above the merge wrapper that also reorders draws where the picture cannot change (d3d8adaptive/).
   // breaks=1: record what stops the merge wrapper from bundling draws, and keep every log line.
@@ -120,7 +122,7 @@
     'front.anm', 'music01.anm', 'music02.anm', 'replay00.anm', 'result01.anm', 'text.anm',
     'title01.anm', 'title01s.anm', 'title04.anm', 'title04s.anm',
   ];
-  const BUILD_ID = '20261217b';
+  const BUILD_ID = '20261217c';
 
   // Fetches one file of the site as bytes; null when it is not there.
   async function fetchSiteBytes(url) {
@@ -1436,8 +1438,8 @@
     }
     navigator.serviceWorker?.addEventListener('controllerchange', () => log('Service worker changed', 'page'));
 
-    log('Build 20261217b (Boxedwine 26R2, Wine 11 image)', 'env');
-    if (D3D8WRAP_IGNORED) log(`?d3d8wrap=${D3D8WRAP_IGNORED} is not known in this build (known: merge, adaptive, drop, off); the default merge wrapper is used instead.`, 'env');
+    log('Build 20261217c (Boxedwine 26R2, Wine 11 image)', 'env');
+    if (D3D8WRAP_IGNORED) log(`?d3d8wrap=${D3D8WRAP_IGNORED} is not known in this build (known: merge, adaptive, drop, skip4, off); the default merge wrapper is used instead.`, 'env');
     log(`Browser: ${navigator.userAgent}`, 'env');
     log(`Device: memory class ${LOW_MEMORY_DEVICE ? 'low' : 'normal'}, deviceMemory ${DEVICE_MEMORY_GB ? `${DEVICE_MEMORY_GB} GB` : 'not given'}, pointer ${COARSE_POINTER ? 'coarse (touch)' : 'fine (mouse)'}, fullscreen ${document.fullscreenEnabled ? 'yes' : 'no'}, wake lock ${navigator.wakeLock ? 'yes' : 'no'}, cache files for engine ${JIT_FILE_VARIANT}`, 'env');
     log(`URL${location.href}; screen ${innerWidth}x${innerHeight} @${devicePixelRatio}x; touch points ${navigator.maxTouchPoints}`, 'env');

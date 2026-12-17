@@ -35,6 +35,10 @@ fabc2ab601e4f14c90202c0c1059f114cae3b0026db098f3341d7de44fec5b9c      250089  d3
 b479923b803d74ed9241c13b1a1d9f71a517245c6b2d14e016f43b200769512c       61952  d3d8wrap-drop.zip!home/username/.wine/drive_c/webgl/d3d8.dll
 fabc2ab601e4f14c90202c0c1059f114cae3b0026db098f3341d7de44fec5b9c      250089  d3d8wrap-drop.zip!home/username/.wine/drive_c/webgl/d3d8_real.dll
 507dac18f5d559cea8b7e66dd8bda4b8acc833b60edde9aaef1670a21818d404          26  d3d8wrap-drop.zip!home/username/.wine/drive_c/d3d8wrap.cfg
+878fadb640bb5896f324885e4ce388d0e809be5a52040c08d260e4c4822301ce       92554  d3d8wrap-skip4.zip
+b479923b803d74ed9241c13b1a1d9f71a517245c6b2d14e016f43b200769512c       61952  d3d8wrap-skip4.zip!home/username/.wine/drive_c/webgl/d3d8.dll
+fabc2ab601e4f14c90202c0c1059f114cae3b0026db098f3341d7de44fec5b9c      250089  d3d8wrap-skip4.zip!home/username/.wine/drive_c/webgl/d3d8_real.dll
+6c29dc38dd0721af989a3212c793ecd3677d2a98aa9696e44c93556cb5931d28          26  d3d8wrap-skip4.zip!home/username/.wine/drive_c/d3d8wrap.cfg
 d73d1b8a0184ea1e94ad26280d082c6aa2b5a66c3acb8d26b3b7b21ffcd330f0       92555  d3d8wrap-merge.zip
 b479923b803d74ed9241c13b1a1d9f71a517245c6b2d14e016f43b200769512c       61952  d3d8wrap-merge.zip!home/username/.wine/drive_c/webgl/d3d8.dll
 fabc2ab601e4f14c90202c0c1059f114cae3b0026db098f3341d7de44fec5b9c      250089  d3d8wrap-merge.zip!home/username/.wine/drive_c/webgl/d3d8_real.dll

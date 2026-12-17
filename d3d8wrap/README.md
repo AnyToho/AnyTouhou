@@ -24,3 +24,5 @@ Source of the proxy `d3d8.dll` inside `d3d8wrap-merge.zip` (and the `d3d8_merge.
   `d3d8wrap-merge.zip` with one changed line in `d3d8wrap.cfg` (`mode=drop`); the `d3d8.dll` (build q) and
   `d3d8_real.dll` inside are the same files, so nothing new has to be built. The switch now takes `merge`, `adaptive`,
   `drop` and `off`, and the log says when a value is not known.
+- Added on 2026-12-17 (build 20261217c): `d3d8wrap-skip4.zip` for `?d3d8wrap=skip4`, again `d3d8wrap-merge.zip` with only
+  `d3d8wrap.cfg` changed (`mode=skip`, `n=4`: every 4th frame is drawn).
