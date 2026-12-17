@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 AnyToho
 // The local game library: IndexedDB on this device only. Nothing is sent anywhere.
 //
 //   installs  id -> manifest ({ state: 'staging' | 'ready', files, ... })

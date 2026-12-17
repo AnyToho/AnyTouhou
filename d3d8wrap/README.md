@@ -1,0 +1,22 @@
+# d3d8wrap (build q)
+
+Source of the proxy `d3d8.dll` inside `d3d8wrap-merge.zip` (and the `d3d8_merge.dll` inside
+`d3d8wrap-adaptive.zip` / `d3d8wrap-breaks.zip`).
+
+- License: GPL-2.0-or-later, Copyright (c) 2026 AnyToho (see `LICENSE`).
+- It is loaded as `C:\webgl\d3d8.dll` and loads Wine's own Direct3D 8 library as
+  `C:\webgl\d3d8_real.dll`. That second file is the unmodified `d3d8.dll` of the Wine 11.0
+  image from Boxedwine (250,089 bytes, SHA-256 `fabc2ab601e4f14c90202c0c1059f114cae3b0026db098f3341d7de44fec5b9c`).
+  Wine is LGPL-2.1-or-later; see `THIRD_PARTY_NOTICES.md`.
+- Build: `sh build.sh` (needs `clang`, `llvm-dlltool`, `lld-link`).
+- Check: with clang 18.1.3 the result is byte-for-byte identical to the shipped
+  `d3d8.dll` (SHA-256 `b479923b803d74ed9241c13b1a1d9f71a517245c6b2d14e016f43b200769512c`,
+  61,952 bytes) except for 3 bytes of the PE build timestamp.
+- Removed on 2026-12-17: the older test zips `d3d8wrap-log`, `-drop`, `-skip2`, `-skip3`,
+  `-merge0` and `-merge2d`, because the merge build replaces them (`d3d8wrap.cfg` selects the same
+  modes). All six held the same build (55,808 bytes, SHA-256 `214b45cffc84...`). Its source is
+  `older/d3d8wrap-build-p.c` in this folder: built with `-O2 -mno-sse` (the flags of `build.sh`
+  without `-msse2 -mfpmath=sse`) and linked as `d3d8wrap.dll`, it reproduces that DLL byte for byte except
+  3 bytes of the PE timestamp. The remaining zips are `d3d8wrap-merge` (build q, rebuilt from this source), and the
+  add-on test zips `d3d8wrap-adaptive` and `d3d8wrap-breaks` (see SOURCE.md). The page's
+  `?d3d8wrap=` switch now accepts only `merge` (default), `adaptive` and `off`.

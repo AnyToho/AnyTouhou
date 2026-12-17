@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 AnyToho
 'use strict';
 
 // Some engine builds keep their memory in a private variable. Remember it when the engine's
@@ -94,7 +96,7 @@
   const D3D8WRAP = (() => { // Direct3D 8 wrapper in front of the emulator's d3d8.dll: merge is the default; d3d8wrap=off starts without it
     const value = PAGE_PARAMS.get('d3d8wrap');
     if (['off', 'none', '0'].includes(value)) return '';
-    return ['log', 'drop', 'skip2', 'skip3', 'merge', 'merge0', 'merge2d', 'adaptive'].includes(value) ? value : 'merge';
+    return ['merge', 'adaptive'].includes(value) ? value : 'merge';
   })();
   // adaptive: a test layer above the merge wrapper that also reorders draws where the picture cannot change (d3d8adaptive/).
   // breaks=1: record what stops the merge wrapper from bundling draws, and keep every log line.
