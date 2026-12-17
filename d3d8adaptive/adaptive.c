@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// Copyright (c) 2026 AnyToho
+// Copyright (c) 2026 ToFo (GitHub: AnyToho)
 // d3d8adaptive: sits on top of the d3d8wrap merge DLL (C:\webgl\d3d8_merge.dll). The game's draws are held back for a
 // moment and draws that need the same settings are put next to each other, so the merge DLL can bundle them.
 //

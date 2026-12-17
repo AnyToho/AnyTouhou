@@ -3,7 +3,7 @@
 Source of the proxy `d3d8.dll` inside `d3d8wrap-merge.zip` (and the `d3d8_merge.dll` inside
 `d3d8wrap-adaptive.zip` / `d3d8wrap-breaks.zip`).
 
-- License: GPL-2.0-or-later, Copyright (c) 2026 AnyToho (see `LICENSE`).
+- License: GPL-2.0-or-later, Copyright (c) 2026 ToFo (GitHub: AnyToho) (see `LICENSE`).
 - It is loaded as `C:\webgl\d3d8.dll` and loads Wine's own Direct3D 8 library as
   `C:\webgl\d3d8_real.dll`. That second file is the unmodified `d3d8.dll` of the Wine 11.0
   image from Boxedwine (250,089 bytes, SHA-256 `fabc2ab601e4f14c90202c0c1059f114cae3b0026db098f3341d7de44fec5b9c`).

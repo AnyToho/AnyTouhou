@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// Copyright (c) 2026 AnyToho
+// Copyright (c) 2026 ToFo (GitHub: AnyToho)
 // Older build "p" of the Direct3D 8 wrapper (see ../README.md). Superseded by ../d3d8wrap.c (build q).
 // d3d8wrap.c - proxy d3d8.dll for AnyTouhou: measurements (log, drop, skip) and draw merging (merge).
 //

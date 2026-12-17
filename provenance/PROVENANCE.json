@@ -7,7 +7,7 @@
    "name": "AnyTouhou own code",
    "path": "app.js archive.js games.js installer.js storage.js anytouhou-perfprobe.js thcrap-bake.js thcrap-repos.js styles.css index.html probe.html d3d8wrap/ d3d8adaptive/ d3d8breaks/ engine-patches/",
    "license": "GPL-2.0-or-later",
-   "copyright": "Copyright (c) 2026 AnyToho",
+   "copyright": "Copyright (c) 2026 ToFo (GitHub: AnyToho)",
    "verification": "own work"
   },
   {

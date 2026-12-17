@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// Copyright (c) 2026 AnyToho
+// Copyright (c) 2026 ToFo (GitHub: AnyToho)
 // Coordinates installing, loading into the emulator drive, and saving the game's
 // changes back. Needs archive.js, games.js and storage.js. No page elements here.
 (() => {

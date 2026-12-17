@@ -7,7 +7,7 @@ AnyTouhou project is supposed to be a universal emulator, but it’s still in de
 
 AnyTouhou is free software, licensed under the GNU General Public License, version 2
 or (at your option) any later version. See [LICENSE](LICENSE).
-Copyright (c) 2026 AnyToho.
+Copyright (c) 2026 ToFo (GitHub: AnyToho).
 
 - Three layers: AnyTouhou's own code (this license); upstream software it runs on (Boxedwine, Wine, Tiny Core
   and their libraries, each under its own license); and third-party content (translation data, fonts, and

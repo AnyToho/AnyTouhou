@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// Copyright (c) 2026 AnyToho
+// Copyright (c) 2026 ToFo (GitHub: AnyToho)
 // d3d8wrap.c - proxy d3d8.dll for AnyTouhou: measurements (log, drop, skip) and draw merging (merge).
 //
 // Loaded in place of the patched Boxedwine d3d8.dll (C:/webgl/d3d8.dll). It loads the real

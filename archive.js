@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// Copyright (c) 2026 AnyToho
+// Copyright (c) 2026 ToFo (GitHub: AnyToho)
 // Archive readers. Knows nothing about games, storage or the emulator.
 //
 // Every reader returns the same shape:

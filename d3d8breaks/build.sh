@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-or-later
-# Copyright (c) 2026 AnyToho
+# Copyright (c) 2026 ToFo (GitHub: AnyToho)
 # Builds breaks.dll, which is shipped as C:\webgl\d3d8.dll inside d3d8wrap-breaks.zip.
 # Needs clang, llvm-dlltool and lld-link (LLVM 18.1.3 was used). Run from anywhere.
 # Note: the output file name (breaks.dll) is stored inside the DLL, so keep it.

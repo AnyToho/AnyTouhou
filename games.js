@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// Copyright (c) 2026 AnyToho
+// Copyright (c) 2026 ToFo (GitHub: AnyToho)
 // Game profiles and detection. Works on a plain list of { path, size }.
 // To support another game, add a profile; nothing else needs to change.
 (() => {

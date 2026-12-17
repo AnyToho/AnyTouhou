@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-or-later
-# Copyright (c) 2026 AnyToho
+# Copyright (c) 2026 ToFo (GitHub: AnyToho)
 # Builds d3d8.dll (the AnyTouhou wrapper, build q) from d3d8wrap.c with LLVM: clang, llvm-dlltool, lld-link.
 # The wrapper is loaded as C:\webgl\d3d8.dll and loads Wine's own d3d8.dll as C:\webgl\d3d8_real.dll.
 set -e

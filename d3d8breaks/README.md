@@ -1,6 +1,6 @@
 # d3d8breaks
 
-SPDX-License-Identifier: GPL-2.0-or-later. Copyright (c) 2026 AnyToho.
+SPDX-License-Identifier: GPL-2.0-or-later. Copyright (c) 2026 ToFo (GitHub: AnyToho).
 
 A test library that sits on top of the `d3d8wrap` merge DLL and records what stops it from bundling
 draw calls (see the header of `breaks.c`). It is shipped as `C:\webgl\d3d8.dll` inside

@@ -3,7 +3,7 @@
 AnyTouhou has three layers, each with its own license:
 
 1. **AnyTouhou's own code** (the page, installer, archive reader, thcrap code, `d3d8wrap`, `d3d8adaptive`,
-   `d3d8breaks`, `engine-patches/`): GPL-2.0-or-later, Copyright (c) 2026 AnyToho. Source is this repository.
+   `d3d8breaks`, `engine-patches/`): GPL-2.0-or-later, Copyright (c) 2026 ToFo (GitHub: AnyToho). Source is this repository.
 2. **Upstream software that AnyTouhou runs on**: Boxedwine (GPL-2.0-or-later), Wine 11.0 with Boxedwine's
    patches (LGPL-2.1-or-later), the Tiny Core Linux 15 userland and its libraries (GPL, LGPL, MIT, BSD and
    others) and the Noto Sans font (SIL OFL 1.1). Each stays under its own license; where AnyToho

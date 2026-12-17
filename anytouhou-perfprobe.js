@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// Copyright (c) 2026 AnyToho
+// Copyright (c) 2026 ToFo (GitHub: AnyToho)
 /* AnyTouhou perf probe + storage/JIT options (2026-12-10, v2).
  *
  * Load it BEFORE boxedwine.js (a plain <script> in the page head is enough).

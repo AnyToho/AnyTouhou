@@ -2,7 +2,7 @@
 
 AnyTouhou is licensed under the GNU General Public License, version 2 or (at your option) any
 later version. See `LICENSE`. Files written for this project carry an
-`SPDX-License-Identifier: GPL-2.0-or-later` line and `Copyright (c) 2026 AnyToho`.
+`SPDX-License-Identifier: GPL-2.0-or-later` line and `Copyright (c) 2026 ToFo (GitHub: AnyToho)`.
 
 The parts below were not written for this project. Their authors keep their copyrights, and their
 own licenses apply to them. Data under a different license (the translation data below) is not

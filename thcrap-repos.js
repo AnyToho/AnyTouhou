@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// Copyright (c) 2026 AnyToho
+// Copyright (c) 2026 ToFo (GitHub: AnyToho)
 // Reads a thcrap patch folder from the site, in thcrap's own layout:
 //
 //   thcrap/repos/<author>/<patch>/patch.js      name, dependencies

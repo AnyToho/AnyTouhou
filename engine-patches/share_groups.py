@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
-# Copyright (c) 2026 AnyToho
+# Copyright (c) 2026 ToFo (GitHub: AnyToho)
 #
 # AnyTouhou change to Boxedwine's generated engine glue (boxedwine-jit*.js, built from
 # danoon2/Boxedwine commit 0fa70a84992fb5bf638f05eaf889e0b465282d90, GPL-2.0-or-later).
