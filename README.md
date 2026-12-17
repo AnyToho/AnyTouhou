@@ -18,6 +18,6 @@ Copyright (c) 2026 AnyToho.
   version, please give it a different name.
 - Engine source: see [SOURCE.md](SOURCE.md). Other people's code and data used here:
   see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
-- Unofficial fan project. Touhou Project is by ZUN / Team Shanghai Alice. No complete game files are
+- Unofficial fan project. Touhou Project is by ZUN / Team Shanghai Alice. No game files are
   included; use copies you own. The English patch data under `thcrap/repos/` is not AnyTouhou's work and
   not GPL; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for what it is and what is still unconfirmed.

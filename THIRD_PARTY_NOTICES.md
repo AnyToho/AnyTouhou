@@ -82,7 +82,7 @@ translated line are shown in the page histories on thpatch.net (for example http
 Changes by AnyToho: none to the text. `patches/th06-en.json` is a format conversion. If these texts are
 confirmed as CC BY-SA 4.0, they stay under CC BY-SA 4.0 (attribution, same license) even inside this repository.
 
-### 2. Pictures (`thcrap/repos/thpatch/lang_en/th06/*.png`, `th06logo.jpg`: 25 PNG files and one JPEG)
+### 2. Pictures (25 PNG files and `th06logo.jpg` in `thcrap/repos/thpatch/lang_en/th06/`): REMOVED from this release
 
 These are **edited copies of the game's own graphics** (title, menu, result and in-game screens, boss name
 cards and the logo picture) with English lettering added. The underlying artwork, including the Japanese
@@ -91,32 +91,32 @@ Creative Commons or any other open license. thpatch.net is understood to treat t
 CC BY-SA, which at most covers the English lettering added by the community, not ZUN's art.
 **Status: cannot be redistributed on the strength of CC BY-SA.** ZUN's guidelines for fan creators
 (https://touhou-project.news/guidelines_en/) say fan content must never include anything extracted from the
-official games. Treat these files as a release blocker until the position is settled (see "Release status" below).
+official games. These files are therefore **not part of this release**. They are still in this repository's
+older commits (up to `c7bb570`); whether to rewrite that history is the owner's decision.
 
 ### 3. Patch configuration and TH06 layout data from nmlgc (`thcrap/repos/nmlgc/`)
 
 | Folder | What it holds here | Status |
 |---|---|---|
-| `base_tsa/` | `patch.js`, `files.js` (small configuration files) and 10 `.anm` files for TH06 (`th06/*.anm`, binary sprite layout data in the game's own file format) | **No license found.** The `.anm` files are modified game data. Not covered by thcrap's Unlicense, which does not mention these patches. |
+| `base_tsa/` | `patch.js`, `files.js`, `th06/stringlocs.v1.02h.js` (small configuration files). The 10 `.anm` files for TH06 (binary sprite layout data in the game's own file format, modified game data) are **REMOVED from this release**. | **No license found** for any of it. Not covered by thcrap's Unlicense, which does not mention these patches. |
 | `script_latin/`, `base_tasofro/`, `western_name_order/` | `patch.js` and `files.js` only | **No license found.** Small configuration files; no font or game data included. |
 | `thcrap/repos/thpatch/lang_en/patch.js`, `files.js`, `th06.js` | configuration of the English patch | **No license found** (part of the thpatch.net patch). |
 
 thcrap itself (https://github.com/thpatch/thcrap) is released into the public domain under the Unlicense; its
 README gives that for thcrap and its modules, and says nothing about these patch repositories.
 
-### Release status of section 2 and 3
+### Release status
 
-Do not publish a release that contains the files in sections 2 and 3 until either (a) the owners (nmlgc, the
-Touhou Patch Center, ZUN for the game graphics) have given written permission, or (b) the files are removed.
-Without them the application still runs: the loader skips files that are not on the site and the English text
-patch still applies, but the TH06 menu and screen pictures stay in Japanese. The optional patch
-`0002-remove-files-without-clear-permission.patch` in the license pack removes exactly these files.
+This release is the "permission-free" build: it does **not** contain the edited game pictures, `th06logo.jpg`
+or the base_tsa `.anm` files. The English text still applies; the TH06 menu and screen pictures stay in
+Japanese. These files can be restored only after written permission from their owners (nmlgc, the Touhou
+Patch Center, and ZUN for the game graphics); one permission does not cover the other groups. The remaining
+configuration files in `thcrap/repos/` have no license found either, and the dialogue and ending scripts
+(section 1) are still waiting for confirmation.
 
-The data is applied in the browser to the player's own copy of the game. No complete game files are included.
+The data is applied in the browser to the player's own copy of the game. No game files are included in this release.
 
 ## Touhou Project
 - Touhou Project and its games are by ZUN / Team Shanghai Alice. AnyTouhou is an unofficial fan
   project and is not affiliated with or endorsed by them.
-- AnyTouhou does not contain the games. Players load their own copy, and it stays on their device. The
-  edited game pictures in `thcrap/repos/thpatch/lang_en/` and the `.anm` files in `thcrap/repos/nmlgc/base_tsa/`
-  are the exception described in the translation section above.
+- AnyTouhou does not contain the games. Players load their own copy, and it stays on their device.
