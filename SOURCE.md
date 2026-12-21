@@ -85,6 +85,7 @@ https://ftp.gnu.org/gnu/, and the other libraries from their own projects.
 |---|---|
 | `d3d8wrap-merge.zip` | `d3d8wrap/` (build q; rebuilt and compared, see its README) |
 | `d3d8wrap-skip4.zip` | the same `d3d8.dll` and `d3d8_real.dll` as `d3d8wrap-merge.zip`; only `d3d8wrap.cfg` differs (`mode=skip`, `n=4`). Test switch `?d3d8wrap=skip4`, added 2026-12-17 |
+| `d3d8wrap-rprof.zip`, `d3d8wrap-rhold.zip`, `d3d8wrap-rprof2.zip`, `d3d8wrap-rlog.zip` | `d3d8wrap/build-r/` (build r = build q plus the `prof=1\|2` timing report and the `hold=1` option; rebuilt 2026-12-21 with clang 18.1.3 it differs from the shipped `d3d8.dll` only in the PE build timestamp). Same `d3d8_real.dll` as `d3d8wrap-merge.zip`; only `d3d8wrap.cfg` differs. Test switches `?d3d8wrap=rprof`, `rhold`, `rprof2`, `rlog`, added 2026-12-21 |
 | `d3d8wrap-drop.zip` | the same `d3d8.dll` and `d3d8_real.dll` as `d3d8wrap-merge.zip`; only `d3d8wrap.cfg` differs (`mode=drop`). Test switch `?d3d8wrap=drop`, restored 2026-12-17 |
 | `d3d8wrap-adaptive.zip` | `d3d8adaptive/` (rebuilds to the shipped DLL except 3 timestamp bytes) |
 | `d3d8wrap-breaks.zip` | `d3d8breaks/` (`sh build.sh`; rebuilt 2026-12-17 with clang 18.1.3 it matches the shipped `d3d8.dll` except 3 bytes of PE timestamp) |

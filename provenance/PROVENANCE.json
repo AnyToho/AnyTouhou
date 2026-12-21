@@ -1,6 +1,6 @@
 {
  "schema": "anytouhou-provenance/1",
- "generated": "2026-12-17",
+ "generated": "2026-12-21",
  "note": "Machine-readable summary of where the pieces of AnyTouhou come from. 'verification' values: pinned = exact upstream commit identified; sha256-matched = file hashes equal the upstream manifest; byte-identical = file equals upstream file; rebuilt = rebuilt from the source in this repo and compared; version-read = version read from the file itself; strings-only = identified from strings in a binary; unverified = not checked. Not legal advice.",
  "components": [
   {

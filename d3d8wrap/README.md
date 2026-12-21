@@ -26,3 +26,4 @@ Source of the proxy `d3d8.dll` inside `d3d8wrap-merge.zip` (and the `d3d8_merge.
   `drop` and `off`, and the log says when a value is not known.
 - Added on 2026-12-17 (build 20261217c): `d3d8wrap-skip4.zip` for `?d3d8wrap=skip4`, again `d3d8wrap-merge.zip` with only
   `d3d8wrap.cfg` changed (`mode=skip`, `n=4`: every 4th frame is drawn).
+- Added on 2026-12-21 (build 20261221a): build r (`build-r/`), the test zips `d3d8wrap-rprof.zip`, `d3d8wrap-rhold.zip`, `d3d8wrap-rprof2.zip` and `d3d8wrap-rlog.zip` for `?d3d8wrap=rprof|rhold|rprof2|rlog` (timing report and the optional `hold=1`; see `build-r/README.md`). The default `merge` stays build q.
