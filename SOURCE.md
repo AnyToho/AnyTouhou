@@ -35,7 +35,7 @@ source is, as the GPL requires.
 | `boxedwine-jit-legacy-notail-o3.*`, `-prof.*` | test builds of the single-thread JIT with other build flags (no C++ patch); the `.js` files have `share_groups.py` applied |
 
 - **`d3d8wrap/`** is the source of the proxy Direct3D 8 library (see its README).
-  **`d3d8adaptive/`** and **`d3d8breaks/`** hold the source of the add-on libraries, with build scripts.
+  **`d3d8adaptive/`** (with `build-b/`) and **`d3d8breaks/`** hold the source of the add-on libraries, with build scripts.
 - **Everything else** (the page, installer, archive reader, thcrap code) is plain source and needs no build.
 
 ## The Wine and Tiny Core base image
@@ -88,6 +88,7 @@ https://ftp.gnu.org/gnu/, and the other libraries from their own projects.
 | `d3d8wrap-rprof.zip`, `d3d8wrap-rhold.zip`, `d3d8wrap-rprof2.zip`, `d3d8wrap-rlog.zip` | `d3d8wrap/build-r/` (build r = build q plus the `prof=1\|2` timing report and the `hold=1` option; rebuilt 2026-12-21 with clang 18.1.3 it differs from the shipped `d3d8.dll` only in the PE build timestamp). Same `d3d8_real.dll` as `d3d8wrap-merge.zip`; only `d3d8wrap.cfg` differs. Test switches `?d3d8wrap=rprof`, `rhold`, `rprof2`, `rlog`, added 2026-12-21 |
 | `d3d8wrap-rstats.zip` | the same `d3d8.dll` and `d3d8_real.dll` as `d3d8wrap-rhold.zip` (build r, `d3d8wrap/build-r/`); only `d3d8wrap.cfg` differs (`hold=1`, `stats=1`). Test switch `?d3d8wrap=rstats`, added 2026-12-21 (build 20261221b) |
 | `d3d8wrap-rsplit.zip` | build s `d3d8.dll` (`d3d8wrap/build-s/`, build r plus the test-only `maxbatch=N` key) and the same unmodified `d3d8_real.dll` as `d3d8wrap-rhold.zip`; `d3d8wrap.cfg` = `hold=1`, `prof=1`, `maxbatch=4`. Test switch `?d3d8wrap=rsplit`, added 2026-12-22 (build 20261222a) |
+| `d3d8wrap-radapt.zip` | `d3d8.dll` = the adaptive layer built from `d3d8adaptive/build-b/` (the `d3d8adaptive/` layer plus a one-line fix, see its README; a rebuild differs only in the PE timestamp), `d3d8_merge.dll` = the build r merge DLL (`d3d8wrap/build-r/`, identical to the `d3d8.dll` of `d3d8wrap-rhold.zip`), the same unmodified `d3d8_real.dll`; `d3d8wrap.cfg` = `hold=1`, `prof=1`, `stats=1`. Test switch `?d3d8wrap=radapt`, added 2026-12-22 (build 20261222b) |
 | `d3d8wrap-drop.zip` | the same `d3d8.dll` and `d3d8_real.dll` as `d3d8wrap-merge.zip`; only `d3d8wrap.cfg` differs (`mode=drop`). Test switch `?d3d8wrap=drop`, restored 2026-12-17 |
 | `d3d8wrap-adaptive.zip` | `d3d8adaptive/` (rebuilds to the shipped DLL except 3 timestamp bytes) |
 | `d3d8wrap-breaks.zip` | `d3d8breaks/` (`sh build.sh`; rebuilt 2026-12-17 with clang 18.1.3 it matches the shipped `d3d8.dll` except 3 bytes of PE timestamp) |
