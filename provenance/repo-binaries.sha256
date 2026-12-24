@@ -1,5 +1,5 @@
 # SHA-256  size  file   (files distributed in the AnyTouhou site root; zip members listed for the d3d8 wrapper zips)
-# Generated 2026-12-17 from the release tree (the d3d8wrap-rprof/rhold/rprof2/rlog/rstats.zip lines added 2026-12-21, rsplit.zip 2026-12-22, radapt.zip 2026-12-22, radapt0.zip 2026-12-24). Zip members cannot be checked with sha256sum -c; compare them by hand.
+# Generated 2026-12-17 from the release tree (the d3d8wrap-rprof/rhold/rprof2/rlog/rstats.zip lines added 2026-12-21, rsplit.zip 2026-12-22, radapt.zip 2026-12-22, radapt0.zip and rfuse.zip 2026-12-24). Zip members cannot be checked with sha256sum -c; compare them by hand.
 a6d8c4412b684e40e7b8b466392dddf64475409eb0ca765c24b458140c175768      510725  bg.jpg
 a0ede620ef468b1ee16ac4e524789ce20b09dab3adb9719f74c8281f28cb58c3      313952  boxedwine-jit-legacy-notail-o3.js
 cf9ba10898d169ae64ab21715f3bcba254447f061d1c838fa97192d5c07b1b91     4595943  boxedwine-jit-legacy-notail-o3.wasm
@@ -43,6 +43,11 @@ d73d1b8a0184ea1e94ad26280d082c6aa2b5a66c3acb8d26b3b7b21ffcd330f0       92555  d3
 b479923b803d74ed9241c13b1a1d9f71a517245c6b2d14e016f43b200769512c       61952  d3d8wrap-merge.zip!home/username/.wine/drive_c/webgl/d3d8.dll
 fabc2ab601e4f14c90202c0c1059f114cae3b0026db098f3341d7de44fec5b9c      250089  d3d8wrap-merge.zip!home/username/.wine/drive_c/webgl/d3d8_real.dll
 61df34b11bb02364ef8707c5309bc76ce3646fedfc78ec71de5c332fbeea7ce9          27  d3d8wrap-merge.zip!home/username/.wine/drive_c/d3d8wrap.cfg
+f8f2f235a49c8908db5a54c71466f4aaf7600599443add238d9c536b9d61c667      115175  d3d8wrap-rfuse.zip
+889ee4928d772caf6469dc9e04bf417018b345f4f96e9680e69155638f03c418       30208  d3d8wrap-rfuse.zip!home/username/.wine/drive_c/webgl/d3d8.dll
+d8590220759a59ed5bc44305bbab98603780fd6402c7041c0a98cb0ea9e486a8       85504  d3d8wrap-rfuse.zip!home/username/.wine/drive_c/webgl/d3d8_merge.dll
+fabc2ab601e4f14c90202c0c1059f114cae3b0026db098f3341d7de44fec5b9c      250089  d3d8wrap-rfuse.zip!home/username/.wine/drive_c/webgl/d3d8_real.dll
+a5a9b3d7f33a10c67dde9212dcc582ff3bc4c319dc7d8d5964cf42521c6afe20          34  d3d8wrap-rfuse.zip!home/username/.wine/drive_c/d3d8wrap.cfg
 517628ff74b56bce852d181ab6bc7b85a5358a503329b4dd9b2e5f2c27861676       99449  d3d8wrap-rhold.zip
 f7477630d5679be738432de1ebbed00c981dc03742d541c5819e65c67768aeeb       80896  d3d8wrap-rhold.zip!home/username/.wine/drive_c/webgl/d3d8.dll
 fabc2ab601e4f14c90202c0c1059f114cae3b0026db098f3341d7de44fec5b9c      250089  d3d8wrap-rhold.zip!home/username/.wine/drive_c/webgl/d3d8_real.dll

@@ -46,7 +46,7 @@
   //   reg=sound       test switch: overlay reg-sound.zip = the near-empty registry Wine builds itself + the MMDeviceEnumerator class, so sound works
   //   reg=minimal     test switch: hide the base image's registry so Wine builds a near-empty one (the state before build j; no sound)
   //   d3d8wrap=off     start without the Direct3D 8 wrapper (radapt0 is the default since build 20261224b, merge was from 20261210c)
-  //   d3d8wrap=merge|adaptive|drop|skip4|rprof|rhold|rprof2|rlog|rstats|rsplit|radapt|radapt0|off   the Direct3D 8 wrapper in front of the emulator's d3d8.dll (radapt0 is the default, d3d8wrap=merge gives the previous one; the game's own files stay untouched).
+  //   d3d8wrap=merge|adaptive|drop|skip4|rprof|rhold|rprof2|rlog|rstats|rsplit|radapt|radapt0|rfuse|off   the Direct3D 8 wrapper in front of the emulator's d3d8.dll (radapt0 is the default, d3d8wrap=merge gives the previous one; the game's own files stay untouched).
   //                   drop (test switch, same wrapper build as merge, d3d8wrap.cfg says mode=drop): every draw call returns at once, so the
   //                   picture is broken but the game and sound run; shows what a frame costs without drawing ("[d3d8wrap] ... dropped=N" counts them);
   //                   skip4 (test switch, same build, d3d8wrap.cfg says mode=skip n=4): only every 4th frame is drawn (draws, Clear and Present are dropped
@@ -59,6 +59,7 @@
   //                   so the same scene gets extra flushes; shows what one flush costs, build s, d3d8wrap/build-s/); radapt = rstats + the adaptive reordering layer on top (d3d8adaptive/build-b/, fixed so 2D sprites no longer
   //                   end merged batches); compare its flushes per frame and fps with rhold on the same scene. Build q (merge) is unchanged.
   //                   radapt0 = the same files as radapt, only d3d8wrap.cfg differs (no stopwatch, no statistics: prof and stats off, as in merge), so the run has no measuring cost; its log has the fps lines but no timing split (added 2026-12-24; the default since build 20261224b).
+  //                   rfuse = radapt0 with a new layer and merge DLL (d3d8adaptive/build-d/, d3d8wrap/build-t/) that work each 3D sprite out once instead of twice; same picture, same settings (test switch, added 2026-12-24).
   //                   Other values are ignored and the log says so. The older test zips (log, skip2, skip3, merge0, merge2d) were removed on 2026-12-17.
   //                   Notes on what the wrapper does:
   //                   merge: join consecutive same-state draws into one triangle list: DrawPrimitiveUP sprites, and DrawPrimitive from small
@@ -107,11 +108,11 @@
   const D3D8WRAP = (() => { // Direct3D 8 wrapper in front of the emulator's d3d8.dll: radapt0 is the default (breaks=1 needs merge); d3d8wrap=off starts without it
     const value = PAGE_PARAMS.get('d3d8wrap');
     if (['off', 'none', '0'].includes(value)) return '';
-    return ['merge', 'adaptive', 'drop', 'skip4', 'rprof', 'rhold', 'rprof2', 'rlog', 'rstats', 'rsplit', 'radapt', 'radapt0'].includes(value) ? value : PAGE_PARAMS.get('breaks') === '1' ? 'merge' : 'radapt0';
+    return ['merge', 'adaptive', 'drop', 'skip4', 'rprof', 'rhold', 'rprof2', 'rlog', 'rstats', 'rsplit', 'radapt', 'radapt0', 'rfuse'].includes(value) ? value : PAGE_PARAMS.get('breaks') === '1' ? 'merge' : 'radapt0';
   })();
   const D3D8WRAP_IGNORED = (() => { // a ?d3d8wrap= value this build does not know; logged at start so a test never runs the default by accident
     const value = PAGE_PARAMS.get('d3d8wrap');
-    return value !== null && !['off', 'none', '0', 'merge', 'adaptive', 'drop', 'skip4', 'rprof', 'rhold', 'rprof2', 'rlog', 'rstats', 'rsplit', 'radapt', 'radapt0'].includes(value) ? value : '';
+    return value !== null && !['off', 'none', '0', 'merge', 'adaptive', 'drop', 'skip4', 'rprof', 'rhold', 'rprof2', 'rlog', 'rstats', 'rsplit', 'radapt', 'radapt0', 'rfuse'].includes(value) ? value : '';
   })();
   // adaptive: a test layer above the merge wrapper that also reorders draws where the picture cannot change (d3d8adaptive/).
   // breaks=1: record what stops the merge wrapper from bundling draws, and keep every log line.
@@ -130,7 +131,7 @@
     'front.anm', 'music01.anm', 'music02.anm', 'replay00.anm', 'result01.anm', 'text.anm',
     'title01.anm', 'title01s.anm', 'title04.anm', 'title04s.anm',
   ];
-  const BUILD_ID = '20261224b';
+  const BUILD_ID = '20261224c';
 
   // Fetches one file of the site as bytes; null when it is not there.
   async function fetchSiteBytes(url) {
@@ -1446,8 +1447,8 @@
     }
     navigator.serviceWorker?.addEventListener('controllerchange', () => log('Service worker changed', 'page'));
 
-    log('Build 20261224b (Boxedwine 26R2, Wine 11 image)', 'env');
-    if (D3D8WRAP_IGNORED) log(`?d3d8wrap=${D3D8WRAP_IGNORED} is not known in this build (known: merge, adaptive, drop, skip4, rprof, rhold, rprof2, rlog, rstats, rsplit, radapt, radapt0, off); the default wrapper (${D3D8WRAP}) is used instead.`, 'env');
+    log('Build 20261224c (Boxedwine 26R2, Wine 11 image)', 'env');
+    if (D3D8WRAP_IGNORED) log(`?d3d8wrap=${D3D8WRAP_IGNORED} is not known in this build (known: merge, adaptive, drop, skip4, rprof, rhold, rprof2, rlog, rstats, rsplit, radapt, radapt0, rfuse, off); the default wrapper (${D3D8WRAP}) is used instead.`, 'env');
     log(`Browser: ${navigator.userAgent}`, 'env');
     log(`Device: memory class ${LOW_MEMORY_DEVICE ? 'low' : 'normal'}, deviceMemory ${DEVICE_MEMORY_GB ? `${DEVICE_MEMORY_GB} GB` : 'not given'}, pointer ${COARSE_POINTER ? 'coarse (touch)' : 'fine (mouse)'}, fullscreen ${document.fullscreenEnabled ? 'yes' : 'no'}, wake lock ${navigator.wakeLock ? 'yes' : 'no'}, cache files for engine ${JIT_FILE_VARIANT}`, 'env');
     log(`URL${location.href}; screen ${innerWidth}x${innerHeight} @${devicePixelRatio}x; touch points ${navigator.maxTouchPoints}`, 'env');
