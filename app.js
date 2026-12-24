@@ -58,6 +58,7 @@
   //                   stage changes cut a merged run, so the report lines for "run-breaks" and "changes" are filled in); rsplit = rhold with maxbatch=4 (test only: a merged batch is flushed after 4 draws,
   //                   so the same scene gets extra flushes; shows what one flush costs, build s, d3d8wrap/build-s/); radapt = rstats + the adaptive reordering layer on top (d3d8adaptive/build-b/, fixed so 2D sprites no longer
   //                   end merged batches); compare its flushes per frame and fps with rhold on the same scene. Build q (merge) is unchanged.
+  //                   radapt0 = the same files as radapt, only d3d8wrap.cfg differs (no stopwatch, no statistics: prof and stats off, as in the default merge), so the run has no measuring cost; its log has the fps lines but no timing split (added 2026-12-24).
   //                   Other values are ignored and the log says so. The older test zips (log, skip2, skip3, merge0, merge2d) were removed on 2026-12-17.
   //                   Notes on what the wrapper does:
   //                   merge: join consecutive same-state draws into one triangle list: DrawPrimitiveUP sprites, and DrawPrimitive from small
@@ -106,11 +107,11 @@
   const D3D8WRAP = (() => { // Direct3D 8 wrapper in front of the emulator's d3d8.dll: merge is the default; d3d8wrap=off starts without it
     const value = PAGE_PARAMS.get('d3d8wrap');
     if (['off', 'none', '0'].includes(value)) return '';
-    return ['merge', 'adaptive', 'drop', 'skip4', 'rprof', 'rhold', 'rprof2', 'rlog', 'rstats', 'rsplit', 'radapt'].includes(value) ? value : 'merge';
+    return ['merge', 'adaptive', 'drop', 'skip4', 'rprof', 'rhold', 'rprof2', 'rlog', 'rstats', 'rsplit', 'radapt', 'radapt0'].includes(value) ? value : 'merge';
   })();
   const D3D8WRAP_IGNORED = (() => { // a ?d3d8wrap= value this build does not know; logged at start so a test never runs the default by accident
     const value = PAGE_PARAMS.get('d3d8wrap');
-    return value !== null && !['off', 'none', '0', 'merge', 'adaptive', 'drop', 'skip4', 'rprof', 'rhold', 'rprof2', 'rlog', 'rstats', 'rsplit', 'radapt'].includes(value) ? value : '';
+    return value !== null && !['off', 'none', '0', 'merge', 'adaptive', 'drop', 'skip4', 'rprof', 'rhold', 'rprof2', 'rlog', 'rstats', 'rsplit', 'radapt', 'radapt0'].includes(value) ? value : '';
   })();
   // adaptive: a test layer above the merge wrapper that also reorders draws where the picture cannot change (d3d8adaptive/).
   // breaks=1: record what stops the merge wrapper from bundling draws, and keep every log line.
@@ -129,7 +130,7 @@
     'front.anm', 'music01.anm', 'music02.anm', 'replay00.anm', 'result01.anm', 'text.anm',
     'title01.anm', 'title01s.anm', 'title04.anm', 'title04s.anm',
   ];
-  const BUILD_ID = '20261222b';
+  const BUILD_ID = '20261224a';
 
   // Fetches one file of the site as bytes; null when it is not there.
   async function fetchSiteBytes(url) {
@@ -1445,8 +1446,8 @@
     }
     navigator.serviceWorker?.addEventListener('controllerchange', () => log('Service worker changed', 'page'));
 
-    log('Build 20261222b (Boxedwine 26R2, Wine 11 image)', 'env');
-    if (D3D8WRAP_IGNORED) log(`?d3d8wrap=${D3D8WRAP_IGNORED} is not known in this build (known: merge, adaptive, drop, skip4, rprof, rhold, rprof2, rlog, rstats, rsplit, radapt, off); the default merge wrapper is used instead.`, 'env');
+    log('Build 20261224a (Boxedwine 26R2, Wine 11 image)', 'env');
+    if (D3D8WRAP_IGNORED) log(`?d3d8wrap=${D3D8WRAP_IGNORED} is not known in this build (known: merge, adaptive, drop, skip4, rprof, rhold, rprof2, rlog, rstats, rsplit, radapt, radapt0, off); the default merge wrapper is used instead.`, 'env');
     log(`Browser: ${navigator.userAgent}`, 'env');
     log(`Device: memory class ${LOW_MEMORY_DEVICE ? 'low' : 'normal'}, deviceMemory ${DEVICE_MEMORY_GB ? `${DEVICE_MEMORY_GB} GB` : 'not given'}, pointer ${COARSE_POINTER ? 'coarse (touch)' : 'fine (mouse)'}, fullscreen ${document.fullscreenEnabled ? 'yes' : 'no'}, wake lock ${navigator.wakeLock ? 'yes' : 'no'}, cache files for engine ${JIT_FILE_VARIANT}`, 'env');
     log(`URL${location.href}; screen ${innerWidth}x${innerHeight} @${devicePixelRatio}x; touch points ${navigator.maxTouchPoints}`, 'env');
