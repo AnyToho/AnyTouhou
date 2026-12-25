@@ -26,11 +26,13 @@
 (() => {
   // Engine files sit next to index.html. Paths are relative, so project pages work too.
   // Test switches, all optional, set in the page address (for example ?engine=jit&glthread=0):
-  //   engine=jit (default) | multiThreadedJit | multiThreaded | release | jitLegacy | jitLegacyNoTail | releaseLegacy | jitLegacyNoTailO3 | jitLegacyNoTailProf   which engine build to run.
+  //   engine=jit (default) | multiThreadedJit | multiThreaded | release | jitLegacy | jitLegacyNoTail | releaseLegacy | jitLegacyNoTailO3 | jitLegacyNoTailProf | jitLegacyNoTailLean   which engine build to run.
   //                   jitLegacyNoTailO3 is jitLegacyNoTail with the engine's own code compiled harder (-O3); it uses the same JIT cache.
+  //                   jitLegacyNoTailLean is jitLegacyNoTail with smaller JIT code (engine-patches/0002); ?lean=1 picks it.
   //                   jitLegacyNoTailProf is jitLegacyNoTail with the engine's timing counters on: it logs a long "[WASM JIT profile]" line every 5 seconds and runs without the JIT cache (the cache does not fit it), so expect a slow start.
   //                   jitLegacy is picked automatically in browsers without the newer exception format (Safari before 18.4).
   //   jitkeep=1       with the merged JIT cache, keep the engine's copies of blocks it translates during play (memory + storage), as before 20261216c
+  //   lean=1          test switch: use less memory (see LEAN below); added 2026-12-25
   //   jitshare=1      engines jit and jitLegacy also use the merged JIT cache recorded on jitLegacyNoTail (default before 20261216d; off now because it gave rougher frame pacing on Android)
   //   watch=off       switch off the page's own diagnostics (stall watch, [jit] lines, memory report), to see whether they cost any speed
   //   glthread=0      draw Direct3D on the main thread instead of the engine's GL thread
@@ -73,8 +75,8 @@
   //   disableWasmJitForWrittenCode=true   do not JIT code a program writes itself
   // The log also gets a "[memory]" line whenever the memory use changes by 8 MB or more (see startMemoryReporter).
   const PAGE_PARAMS = new URLSearchParams(location.search);
-  const ENGINE_VARIANTS = ['multiThreadedJit', 'multiThreaded', 'jit', 'release', 'jitLegacy', 'jitLegacyNoTail', 'releaseLegacy', 'jitLegacyNoTailO3', 'jitLegacyNoTailProf'];
-  const LEGACY_VARIANTS = ['jitLegacy', 'jitLegacyNoTail', 'releaseLegacy', 'jitLegacyNoTailO3', 'jitLegacyNoTailProf']; // made with the older exception format
+  const ENGINE_VARIANTS = ['multiThreadedJit', 'multiThreaded', 'jit', 'release', 'jitLegacy', 'jitLegacyNoTail', 'releaseLegacy', 'jitLegacyNoTailO3', 'jitLegacyNoTailProf', 'jitLegacyNoTailLean'];
+  const LEGACY_VARIANTS = ['jitLegacy', 'jitLegacyNoTail', 'releaseLegacy', 'jitLegacyNoTailO3', 'jitLegacyNoTailProf', 'jitLegacyNoTailLean']; // made with the older exception format
   // Which WebAssembly exception format this browser understands. These are two tiny modules that
   // only validate where the format is known: one returns an exnref value (Chrome/Edge 137+, Firefox
   // 131+, Safari 18.4+), the other uses the older try block (Chrome 95+, Firefox 100+, Safari 15.2+).
@@ -88,6 +90,11 @@
   const SUPPORTS_TAIL_CALLS = wasmValid([...HEAD, 1, 4, 1, 96, 0, 0, 3, 2, 1, 0, 10, 6, 1, 4, 0, 0x12, 0, 11]); // return_call
   let VARIANT = ENGINE_VARIANTS.includes(PAGE_PARAMS.get('engine')) ? PAGE_PARAMS.get('engine') : 'jit';
   if (!SUPPORTS_NEW_EH && !LEGACY_VARIANTS.includes(VARIANT)) VARIANT = (SUPPORTS_TAIL_CALLS && !IS_WEBKIT_ENGINE) ? 'jitLegacy' : 'jitLegacyNoTail'; // old Safari/WebKit or no tail calls: the build without them
+  // ?lean=1: test switch, use less memory. The Wine image stays in browser storage (createLeanFile in installer.js), the page
+  // makes Safari drop unused memory (tidyMemory), and the no-tail engine is replaced by the build that makes smaller JIT code
+  // (engine-patches/0002, with its own merged cache). Added 2026-12-25.
+  const LEAN = PAGE_PARAMS.get('lean') === '1';
+  if (LEAN && VARIANT === 'jitLegacyNoTail') VARIANT = 'jitLegacyNoTailLean';
   // Flat file names, so every file can be uploaded without folders.
   const IS_TOUCH_APPLE = /iPad|iPhone|iPod|Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1; // iPads report as Macintosh
   // Devices where every megabyte counts: Apple touch devices, and anything that says it has 4 GB or less
@@ -131,7 +138,7 @@
     'front.anm', 'music01.anm', 'music02.anm', 'replay00.anm', 'result01.anm', 'text.anm',
     'title01.anm', 'title01s.anm', 'title04.anm', 'title04s.anm',
   ];
-  const BUILD_ID = '20261224c';
+  const BUILD_ID = '20261225a';
 
   // Fetches one file of the site as bytes; null when it is not there.
   async function fetchSiteBytes(url) {
@@ -177,7 +184,7 @@
   }
   const D3D8WRAP_ZIP = D3D8WRAP ? `d3d8wrap-${BREAKS ? 'breaks' : D3D8WRAP}.zip` : ''; // overlay: C:/webgl/d3d8.dll (the wrapper), d3d8_real.dll (the original) and C:/d3d8wrap.cfg
   if (AUTOPILOT) document.documentElement.classList.add('blind');
-  const ENGINE_BASE = { multiThreadedJit: 'boxedwine', jitLegacy: 'boxedwine-jit-legacy', jitLegacyNoTail: 'boxedwine-jit-legacy-notail', releaseLegacy: 'boxedwine-release-legacy', jitLegacyNoTailO3: 'boxedwine-jit-legacy-notail-o3', jitLegacyNoTailProf: 'boxedwine-jit-legacy-notail-prof' }[VARIANT] || `boxedwine-${VARIANT}`;
+  const ENGINE_BASE = { multiThreadedJit: 'boxedwine', jitLegacy: 'boxedwine-jit-legacy', jitLegacyNoTail: 'boxedwine-jit-legacy-notail', releaseLegacy: 'boxedwine-release-legacy', jitLegacyNoTailO3: 'boxedwine-jit-legacy-notail-o3', jitLegacyNoTailProf: 'boxedwine-jit-legacy-notail-prof', jitLegacyNoTailLean: 'boxedwine-jit-legacy-notail-lean' }[VARIANT] || `boxedwine-${VARIANT}`;
   // The engine's JavaScript glue carries AnyTouhou patches (shared JIT cache groups, 20261216c), so it is fetched per build.
   const ENGINE_JS = `${ENGINE_BASE}.js?v=${BUILD_ID}`;
   // Each engine build gets its own JIT cache file; the page asks for that one first (see the fetch hook).
@@ -237,7 +244,54 @@
   let startup = Promise.resolve();
   let exeList = [];
   let running = false;    // true once a program has been started
-  let baseImage = null;   // Promise<Uint8Array> for boxedwine.zip
+  // ?lean=1 on Safari: help the browser throw away what is no longer used. Safari's collector mostly looks at the size of
+  // the JavaScript heap, so hundreds of MB of unused emulator memory and compiled code can wait for a long time. After a
+  // reload even the whole emulator of the page before may stay (measured in WebKit 18.2: up to 2.7 GB instead of 1.2 GB).
+  // WebKit does run a full collection by itself when a page creates several WebAssembly memories, because it only allows
+  // a few at a time. They are reserved address space that nobody writes to, so they take no real memory. Canary objects
+  // show when the collection has happened. (Two other ways were tried and dropped: large empty ArrayBuffers, which WebKit
+  // sometimes does fill, and removing iframes, which leave objects of their own behind.)
+  // This runs while nobody plays: at page start, after loading, and twice while Wine and the game start. ?tidy=0: off.
+  const NEEDS_NUDGE = LEAN && IS_WEBKIT_ENGINE && typeof WeakRef === 'function' && PAGE_PARAMS.get('tidy') !== '0';
+  let tidying = null;
+  function tidyMemory(reason) {
+    if (!NEEDS_NUDGE) return Promise.resolve(false);
+    tidying ||= (async () => {
+      const started = performance.now();
+      const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+      const COUNT = 16;
+      const canaries = () => Array.from({ length: COUNT }, (_, n) => ({ canary: n }));
+      const watch = (list) => list.map((c) => new WeakRef(c));
+      let rounds = 0;
+      let longest = 0;
+      // Half of a group is enough: Safari also keeps objects whose address happens to be on the stack.
+      const until = async (refs) => {
+        while (refs.filter((r) => r.deref()).length > COUNT / 2) {
+          if (rounds >= 40) return false;
+          rounds++;
+          const t0 = performance.now();
+          try { new WebAssembly.Memory({ initial: 8192, maximum: 8192 }); } catch { /* no room: WebKit has just collected */ }
+          longest = Math.max(longest, performance.now() - t0);
+          await pause(30); // a WeakRef that was looked at stays alive until the current task ends
+        }
+        return true;
+      };
+      let ok = false;
+      try {
+        // Any collection removes new objects. Those that survived one are only removed by a full one.
+        const holder = { old: canaries() };
+        const old = watch(holder.old);
+        ok = await until(watch(canaries()));
+        if (ok) { holder.old = null; ok = await until(old); }
+      } catch (error) { log(`Lean: tidying stopped (${error.message || error}).`, 'memory'); }
+      log(`Lean: memory tidied ${reason}: ${ok ? 'full collection done' : 'no full collection seen'} after ${Math.round(performance.now() - started)} ms (${rounds} rounds, longest pause ${Math.round(longest)} ms).`, 'memory');
+      return ok;
+    })().finally(() => { tidying = null; });
+    return tidying;
+  }
+
+  let leanFile = null;    // ?lean=1: the Wine image as a file in browser storage
+  let baseImage = null;   // Promise<Uint8Array> for boxedwine.zip (a Blob with ?lean=1)
 
   // ---------- JIT cache read on demand ----------
   // The engine's own loader unpacks every block of wasm-jit-modules.zip at start-up (and, in the
@@ -258,7 +312,7 @@
   const LAZY_JIT_MAX = PAGE_PARAMS.get('jitmax') === 'all' ? Infinity : (Number(PAGE_PARAMS.get('jitmax')) > 0 ? Math.floor(Number(PAGE_PARAMS.get('jitmax'))) : 2000);
   const LAZY_JIT_FORMAT = 2;              // stored index layout; a different number means unpack again
   const LAZY_JIT_BATCH = 48;              // blocks inflated at the same time while unpacking
-  const LAZY_JIT_VARIANTS = ['jit', 'jitLegacy', 'jitLegacyNoTail', 'jitLegacyNoTailO3']; // single-thread builds; the others register blocks natively
+  const LAZY_JIT_VARIANTS = ['jit', 'jitLegacy', 'jitLegacyNoTail', 'jitLegacyNoTailO3', 'jitLegacyNoTailLean']; // single-thread builds; the others register blocks natively
   const JIT_NAME = /^(v\d+-[0-9a-f]+-[0-9a-f]+)\.wasm$/;
   const lazyJit = {
     mode: ['eager', 'off', 'reload', 'flat'].includes(PAGE_PARAMS.get('jitcache')) ? PAGE_PARAMS.get('jitcache') : (VARIANT === 'jitLegacyNoTailProf' ? 'off' : 'lazy'),
@@ -394,6 +448,7 @@
       get: () => (jitNoKeep.live ? null : db),   // the shell clears the store at start-up; nothing is written during play
       set: (value) => { db = value; },
     });
+    if (LEAN) Module.wasmJitDropSaves = true; // the lean engine then does not even copy them
     log('JIT cache: blocks translated during play are not kept in memory or written to browser storage (?jitkeep=1 keeps them)', 'jit');
   }
 
@@ -1131,6 +1186,17 @@
     let guestRam = 0;
     const sized = /(\d+)\s*(KB|MB|GB)\s*$/.exec(document.title || '');
     if (sized) guestRam = Number(sized[1]) * ({ KB: 1024, MB: 1048576, GB: 1073741824 })[sized[2]];
+    // The engine reserves 512 MB but only the parts it has written to take real memory. Looking at 16 numbers in every
+    // 16 KB finds nearly all of those (it takes about a millisecond).
+    let touched = 0;
+    if (LEAN && heap) {
+      try {
+        const words = engine.HEAPU32;
+        for (let page = 0; page < words.length; page += 4096) {
+          for (let i = page + 5; i < page + 4096; i += 256) if (words[i]) { touched += 16384; break; }
+        }
+      } catch { touched = 0; }
+    }
     const files = fsUsage();
     const jitBytes = jitMem ? jitMem.merged : 0;
     // Merged JIT cache: the engine compiles a group's module the first time the game needs one of its blocks.
@@ -1146,8 +1212,9 @@
     const jsHeap = performance.memory ? performance.memory.usedJSHeapSize : 0; // Chrome only
     const lazy = Dock.installer && Dock.installer.lazy ? Dock.installer.lazy : null;
     if (lazy) lazy.update();
+    const leanBytes = leanFile ? leanFile.stats.residentBytes : 0;
     const lazyBytes = lazy ? lazy.stats.residentBytes : 0;
-    const total = (guestRam || heap) + (files ? files.game + files.other : 0) + lazyBytes + jitBytes + cacheBytes; // the JS heap already contains typed arrays such as the files, so it is shown but not added
+    const total = (guestRam || touched || heap) + (files ? files.game + files.other : 0) + lazyBytes + leanBytes + jitBytes + cacheBytes; // the JS heap already contains typed arrays such as the files, so it is shown but not added
     memPeak = Math.max(memPeak, total);
     if (now - memDiskAt > 10000 && navigator.storage && navigator.storage.estimate) {
       memDiskAt = now;
@@ -1165,12 +1232,16 @@
     const parts = [`added up ${MB(total)} (highest ${MB(memPeak)}; the browser's real use is higher, see the start of the report)`];
     parts.push(guestRam
       ? `emulated RAM in use ${MB(guestRam)} (reserved ${MB(heap)})`
-      : `emulator memory reserved ${engine ? MB(heap) : 'not started'}`);
+      : `emulator memory reserved ${engine ? MB(heap) : 'not started'}${touched ? `, about ${MB(touched)} of it used` : ''}`);
     if (files) {
       parts.push(`game files ${MB(files.game)}`);
       parts.push(`other files ${MB(files.other)}`);
       const big = files.biggest.filter((b) => b.size >= 5 * 1048576).map((b) => `${b.name} ${MB(b.size)}`);
       if (big.length) parts.push(`largest: ${big.join(', ')}`);
+    }
+    if (leanFile) {
+      const st = leanFile.stats;
+      parts.push(`Wine image ${MB(st.residentBytes)} of ${MB(st.size)} in memory (${st.waits} reads waited for, ${st.waitMs.toFixed(0)} ms, slowest ${st.slowest.toFixed(0)} ms${st.failures ? `, ${st.failures} FAILED` : ''})`);
     }
     if (lazy) {
       const st = lazy.stats;
@@ -1447,7 +1518,7 @@
     }
     navigator.serviceWorker?.addEventListener('controllerchange', () => log('Service worker changed', 'page'));
 
-    log('Build 20261224c (Boxedwine 26R2, Wine 11 image)', 'env');
+    log('Build 20261225a (Boxedwine 26R2, Wine 11 image)', 'env');
     if (D3D8WRAP_IGNORED) log(`?d3d8wrap=${D3D8WRAP_IGNORED} is not known in this build (known: merge, adaptive, drop, skip4, rprof, rhold, rprof2, rlog, rstats, rsplit, radapt, radapt0, rfuse, off); the default wrapper (${D3D8WRAP}) is used instead.`, 'env');
     log(`Browser: ${navigator.userAgent}`, 'env');
     log(`Device: memory class ${LOW_MEMORY_DEVICE ? 'low' : 'normal'}, deviceMemory ${DEVICE_MEMORY_GB ? `${DEVICE_MEMORY_GB} GB` : 'not given'}, pointer ${COARSE_POINTER ? 'coarse (touch)' : 'fine (mouse)'}, fullscreen ${document.fullscreenEnabled ? 'yes' : 'no'}, wake lock ${navigator.wakeLock ? 'yes' : 'no'}, cache files for engine ${JIT_FILE_VARIANT}`, 'env');
@@ -1695,12 +1766,39 @@
     }
   }
 
+  // ?lean=1: the image as a file in browser storage instead of 96 MB in memory. An image saved the old way is saved again as a file once.
+  async function leanBase(cached) {
+    if (!Dock.installer.supportsSyncBlob()) { log('Lean: this browser cannot read stored files on demand, so the Wine image is loaded into memory.', 'memory'); return null; }
+    let blob = cached;
+    if (!(blob instanceof Blob)) {
+      if (!looksLikeZip(new Uint8Array(cached))) return null;
+      try {
+        await cacheRequest('readwrite', (store) => store.put(new Blob([cached]), ROOT_ZIP_URL));
+        blob = await cacheRequest('readonly', (store) => store.get(ROOT_ZIP_URL));
+      } catch (error) { log(`Lean: the Wine image could not be saved as a file (${error.message || error}), so it is loaded into memory.`, 'memory'); return null; }
+      log('Lean: the Wine image is now kept as a file in browser storage.', 'memory');
+    }
+    if (!(blob instanceof Blob) || blob.size < 22) return null;
+    const head = new Uint8Array(await blob.slice(0, 4).arrayBuffer());
+    const tail = new Uint8Array(await blob.slice(-65557).arrayBuffer());
+    const probe = new Uint8Array(tail.length + 4); // the start and the end are what looksLikeZip checks
+    probe.set(head, 0);
+    probe.set(tail, 4);
+    if (!looksLikeZip(probe)) return null;
+    showBase(1, `Loaded from cache (${megabytes(blob.size)} MB, read when needed).`);
+    return blob;
+  }
+
   async function getBaseImage(forceDownload) {
     if (!forceDownload) {
       try {
         const cached = await cacheRequest('readonly', (store) => store.get(ROOT_ZIP_URL));
         if (cached) {
-          const bytes = new Uint8Array(cached);
+          if (LEAN) {
+            const blob = await leanBase(cached);
+            if (blob) return blob;
+          }
+          const bytes = new Uint8Array(cached instanceof Blob ? await cached.arrayBuffer() : cached);
           if (looksLikeZip(bytes)) {
             showBase(1, `Loaded from cache (${megabytes(bytes.length)} MB).`);
             return bytes;
@@ -1796,7 +1894,7 @@
     const originalLoadFile = window.loadFile;
     window.loadFile = (prefix, name, callback) => {
       if (name !== ROOT_ZIP) return originalLoadFile(prefix, name, callback);
-      callback(rootBytes);
+      callback(rootBytes instanceof Blob ? new Uint8Array(0) : rootBytes); // a Blob (?lean=1) is connected later, see leanFile
       rootBytes = null;
     };
 
@@ -2845,6 +2943,7 @@
       $('base-reload').disabled = true;
       setStatus('Waiting for the base Wine image…');
       const rootBytes = await baseImage;
+      const leanBlob = rootBytes instanceof Blob ? rootBytes : null;
       engineTouched = true;
       await prepareLazyJit();
       if (lazyJit.mode !== 'off') await discardSavedRegistry();
@@ -2856,6 +2955,12 @@
       engineLoaded = true;
       checkEngineHooks();
       await waitUntilReady();
+      await tidyMemory('after loading the engine');
+      if (leanBlob) {
+        leanFile = Dock.installer.createLeanFile({ FS: window.FS, path: `/${ROOT_ZIP}`, blob: leanBlob, listKey: 'anytouhou-lean-base', log: (text) => log(text, 'memory') });
+        await leanFile.preload();
+        log(`Lean: ${leanFile.stats.preloaded} pieces of the Wine image loaded in advance (${MB(leanFile.stats.residentBytes)} of ${MB(leanFile.stats.size)}).`, 'memory');
+      }
 
       setStatus('Loading the game into the emulator…');
       const root = `${Config.d_drive}/${GAME_DIR}`;
@@ -3386,6 +3491,9 @@
   }
 
   function runProgram() {
+    leanFile?.start(); // from here on, pieces of the Wine image that nobody reads are forgotten
+    setTimeout(() => tidyMemory('while Wine starts'), 12000);
+    setTimeout(() => tidyMemory('while the game starts'), 30000);
     try {
       // The engine adds LANG/LC_ALL=en_US.UTF-8 only when they are not given. glibc lets LC_ALL
       // override LANG, so this one value is enough. The shell's env parameter needs quoted
@@ -3509,7 +3617,7 @@
     setupTouch();
     // On a first visit the service worker reloads the page straight away, which would
     // cut this download short. Launch starts it later if it did not start here.
-    if (window.crossOriginIsolated) startBaseImage();
+    if (window.crossOriginIsolated) tidyMemory('at page start (the page before this one)').finally(() => { if (!baseImage) startBaseImage(); });
     else showBase(0, 'Setting up the page. It reloads once on the first visit.');
     $('base-reload').addEventListener('click', () => startBaseImage(true));
     $('refresh-files').addEventListener('click', refreshSiteFiles);

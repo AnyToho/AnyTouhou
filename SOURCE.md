@@ -32,6 +32,8 @@ source is, as the GPL requires.
 | `boxedwine.js/.wasm` | upstream commit, target `multiThreadedJit`, no changes |
 | `boxedwine-multiThreaded.*`, `boxedwine-release.*`, `boxedwine-release-legacy.*` | upstream commit, no source changes (build flags only) |
 | `boxedwine-jit.*`, `boxedwine-jit-legacy.*`, `boxedwine-jit-legacy-notail.*` | upstream commit + `engine-patches/0001-...patch`; the `.js` files also have `share_groups.py` applied |
+| `boxedwine-jit-legacy-notail-lean.*` | upstream commit + `engine-patches/0001-...patch` and `0002-...patch`, built by `engine-patches/lean-engine-build.yml`; the `.js` also has `share_groups.py` and `share_instances.py` applied. Used only with `?lean=1`, added 2026-12-25 |
+| `wasm-jit-grouped-jitLegacyNoTailLean.zip` | the blocks of `wasm-jit-modules-jitLegacyNoTail.zip`, rewritten by `engine-patches/compact_jit_cache.mjs` and grouped by Boxedwine's own cache pipeline; checked with `engine-patches/test_compact_jit_cache.mjs`. Used only with `?lean=1`, added 2026-12-25 |
 | `boxedwine-jit-legacy-notail-o3.*`, `-prof.*` | test builds of the single-thread JIT with other build flags (no C++ patch); the `.js` files have `share_groups.py` applied |
 
 - **`d3d8wrap/`** is the source of the proxy Direct3D 8 library (see its README).

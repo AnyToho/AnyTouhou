@@ -1,6 +1,8 @@
 # SHA-256  size  file   (files distributed in the AnyTouhou site root; zip members listed for the d3d8 wrapper zips)
-# Generated 2026-12-17 from the release tree (the d3d8wrap-rprof/rhold/rprof2/rlog/rstats.zip lines added 2026-12-21, rsplit.zip 2026-12-22, radapt.zip 2026-12-22, radapt0.zip and rfuse.zip 2026-12-24). Zip members cannot be checked with sha256sum -c; compare them by hand.
+# Generated 2026-12-17 from the release tree (the d3d8wrap-rprof/rhold/rprof2/rlog/rstats.zip lines added 2026-12-21, rsplit.zip 2026-12-22, radapt.zip 2026-12-22, radapt0.zip and rfuse.zip 2026-12-24; the three "lean" engine and cache files 2026-12-25). Zip members cannot be checked with sha256sum -c; compare them by hand.
 a6d8c4412b684e40e7b8b466392dddf64475409eb0ca765c24b458140c175768      510725  bg.jpg
+6c344b6a36f8b86c8019594c84e755d59ad06399962d1c1d0ef3add92f3fa09d      326919  boxedwine-jit-legacy-notail-lean.js
+b19265308c1268454fd7c9732566a1670d9600fa506315a951cf5285ff691ae9     4333155  boxedwine-jit-legacy-notail-lean.wasm
 a0ede620ef468b1ee16ac4e524789ce20b09dab3adb9719f74c8281f28cb58c3      313952  boxedwine-jit-legacy-notail-o3.js
 cf9ba10898d169ae64ab21715f3bcba254447f061d1c838fa97192d5c07b1b91     4595943  boxedwine-jit-legacy-notail-o3.wasm
 111c89673d15114b56017ca6673744e59db4c4f1c6f75513c1acb6872425e4d5      326348  boxedwine-jit-legacy-notail-prof.js
@@ -85,4 +87,5 @@ a6932a386c5331b8cff4b1c60bcedac777e735b088fad310c9415634effea244          41  d3
 f2b33cd09277f44ae32752d7a519bc15aa097a4de37091eeaf72768a7367b504        5507  reg-sound.zip
 9c6dc4951290a97d0d8504b60bc43fc87b9500f30d6aae62e4d43f95a5512534     8191770  wasm-jit-grouped-big-jitLegacyNoTail.zip
 bcc38de212c8b9febba11545986bd63184af3198e0632a759dc2541c97c418b1     5235288  wasm-jit-grouped-jitLegacyNoTail.zip
+1e1803aba25ce5c987d59f5c2e84bbccd59dd557a277e4322202510f8ad77656     4776776  wasm-jit-grouped-jitLegacyNoTailLean.zip
 0628207411694987388e8af2fbc432159b825ff5ad2ed2221978584aeac4d9ab    28011044  wasm-jit-modules-jitLegacyNoTail.zip

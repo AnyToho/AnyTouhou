@@ -1,0 +1,46 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 ToFo (GitHub: AnyToho)
+# Builds the memory-lean engine from pinned Boxedwine sources plus patches/, and runs Boxedwine's own JIT tests on it.
+name: lean-engine
+concurrency: {group: lean-engine, cancel-in-progress: true}
+on:
+  push:
+    branches: [lean-engine]
+permissions:
+  contents: write
+env:
+  BOXEDWINE_REF: 0fa70a84992fb5bf638f05eaf889e0b465282d90
+  SOURCE_DATE_EPOCH: "1768319767"
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {name: engine, target: jit, patches: all, extra: ""}
+          - {name: test-plain, target: testJit, patches: all, extra: ""}
+          - {name: test-persist, target: testJit, patches: all, extra: "-DBOXEDWINE_WASM_JIT_FORCE_PERSISTENCE"}
+          - {name: test-persist-upstream, target: testJit, patches: none, extra: "-DBOXEDWINE_WASM_JIT_FORCE_PERSISTENCE"}
+    steps:
+      - uses: actions/checkout@v4
+        with: {repository: danoon2/Boxedwine, ref: "${{ env.BOXEDWINE_REF }}", fetch-depth: 1}
+      - uses: actions/checkout@v4
+        with: {path: anytouhou}
+      - if: matrix.patches == 'all'
+        run: for p in anytouhou/patches/*.patch; do echo "applying $p"; git apply --whitespace=nowarn "$p" || exit 1; done; git diff --stat
+      - uses: mymindstorm/setup-emsdk@v14
+        with: {version: "5.0.7", actions-cache-folder: emsdk-cache-5.0.7}
+      - working-directory: project/emscripten
+        run: |
+          mkdir -p ../../out/${{ matrix.name }}
+          set -o pipefail
+          make -j4 ${{ matrix.target }} 'WASM_EXCEPTIONS_FLAG=-fwasm-exceptions -sWASM_LEGACY_EXCEPTIONS=1' TAIL_CALL_FLAG= ${{ matrix.extra != '' && format('GCC_EXTRA_FLAGS={0}', matrix.extra) || '' }} 2>&1 | tee /tmp/build.log | tail -40 || { grep -n "error" /tmp/build.log | head -40 > ../../out/${{ matrix.name }}/errors.txt; exit 1; }
+          if [ "${{ matrix.target }}" = jit ]; then cp Build/Jit/boxedwine.js Build/Jit/boxedwine.wasm ../../out/${{ matrix.name }}/
+          else r=0; timeout 2400 sh run-testjit-node.sh > /tmp/test.log 2>&1 || r=$?; echo "exit $r" >> /tmp/test.log; grep -nE "FAILED|OK$" /tmp/test.log | sed 's/^[0-9]*://' > ../../out/${{ matrix.name }}/results.txt; tail -c 60000 /tmp/test.log > ../../out/${{ matrix.name }}/test.log; fi
+      - if: always()
+        run: |
+          mkdir pub && cd pub && git init -q && git config user.name bot && git config user.email noreply@github.com
+          mkdir -p ../out/${{ matrix.name }}; cp -R ../out/. . ; date > stamp.txt; git checkout -q -b "lean-out-${{ matrix.name }}"; git add -A; git commit -qm "${{ matrix.name }} ${{ github.sha }}"
+          git push -f "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" "lean-out-${{ matrix.name }}"

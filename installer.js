@@ -509,6 +509,113 @@
     return { add, stats, update() { stats.residentBytes = cached; } };
   }
 
+  // ---------- A big file that stays in browser storage (?lean=1) ----------
+  // The 96 MB Wine image is read while Wine starts and almost never afterwards. The blocks that the last start
+  // needed are loaded in advance, so the start does not wait; blocks that nobody has read for a while are
+  // forgotten and read again from storage in the rare case that they are needed later.
+  const LEAN_BLOCK = 256 * 1024;
+  const LEAN_IDLE = 20000; // ms without a read before a block is forgotten
+
+  function createLeanFile({ FS, path, blob, listKey, log = () => {} }) {
+    const node = FS.lookupPath(path).node;
+    const size = blob.size;
+    const count = Math.ceil(size / LEAN_BLOCK);
+    const blocks = new Map(); // block number -> { data, used }
+    const touched = new Set();
+    const stats = { size, residentBytes: 0, peakBytes: 0, waits: 0, waitMs: 0, slowest: 0, preloaded: 0, failures: 0 };
+    const keep = (n, data) => {
+      blocks.set(n, { data, used: performance.now() });
+      stats.residentBytes += data.length;
+      stats.peakBytes = Math.max(stats.peakBytes, stats.residentBytes);
+      return data;
+    };
+    const range = (n) => [n * LEAN_BLOCK, Math.min(size, (n + 1) * LEAN_BLOCK)];
+    const get = (n) => {
+      const have = blocks.get(n);
+      if (have) { have.used = performance.now(); return have.data; }
+      const t0 = performance.now();
+      let data;
+      try { data = syncSlice(blob, ...range(n)); } catch { data = syncSlice(blob, ...range(n)); } // one more try, then the error counts
+      const took = performance.now() - t0;
+      stats.waits++;
+      stats.waitMs += took;
+      stats.slowest = Math.max(stats.slowest, took);
+      return keep(n, data);
+    };
+
+    // The list from the last start, for exactly this image. Without one, everything is loaded once, as before.
+    let list = null;
+    try {
+      const saved = JSON.parse(localStorage.getItem(listKey) || 'null');
+      if (saved && saved.size === size && saved.block === LEAN_BLOCK && Array.isArray(saved.blocks)) list = saved.blocks.filter((n) => Number.isInteger(n) && n >= 0 && n < count);
+    } catch { /* no list */ }
+    if (!list || !list.length) list = Array.from({ length: count }, (_, n) => n);
+    async function preload() {
+      const wanted = [...new Set(list)].sort((a, b) => a - b);
+      for (let i = 0; i < wanted.length;) { // neighbours in one read, at most 4 MB
+        let j = i + 1;
+        while (j < wanted.length && wanted[j] === wanted[j - 1] + 1 && j - i < 16) j++;
+        const [start] = range(wanted[i]);
+        const [, end] = range(wanted[j - 1]);
+        const bytes = new Uint8Array(await blob.slice(start, end).arrayBuffer());
+        if (bytes.length !== end - start) throw new Error('The Wine image in browser storage could not be read.');
+        for (let k = i; k < j; k++) {
+          if (blocks.has(wanted[k])) continue;
+          const [from, to] = range(wanted[k]);
+          keep(wanted[k], bytes.slice(from - start, to - start));
+          stats.preloaded++;
+        }
+        i = j;
+      }
+    }
+
+    const saveList = () => {
+      try { localStorage.setItem(listKey, JSON.stringify({ size, block: LEAN_BLOCK, blocks: [...touched].sort((a, b) => a - b) })); } catch { /* full or blocked */ }
+    };
+    let savedCount = 0;
+    let timer = 0;
+    function start() { // called when a program is started; before that nothing is forgotten
+      if (timer) return;
+      const now = performance.now();
+      for (const b of blocks.values()) b.used = now;
+      timer = setInterval(() => {
+        const old = performance.now() - LEAN_IDLE;
+        for (const [n, b] of blocks) if (b.used < old) { blocks.delete(n); stats.residentBytes -= b.data.length; }
+        if (touched.size !== savedCount) { savedCount = touched.size; saveList(); }
+      }, 5000);
+    }
+
+    node.contents = new Uint8Array(0);
+    node.usedBytes = size; // stat and seeking see the real size
+    node.stream_ops = {
+      ...node.stream_ops,
+      read(stream, buffer, offset, length, position) {
+        if (position >= size) return 0;
+        const total = Math.min(size - position, length);
+        try {
+          for (let done = 0; done < total;) {
+            const at = position + done;
+            const n = Math.floor(at / LEAN_BLOCK);
+            const data = get(n);
+            touched.add(n);
+            const inside = at - n * LEAN_BLOCK;
+            const take = Math.min(total - done, data.length - inside);
+            buffer.set(data.subarray(inside, inside + take), offset + done);
+            done += take;
+          }
+        } catch (error) {
+          stats.failures++;
+          if (stats.failures <= 3) log(`The Wine image could not be read at ${(position / 1048576).toFixed(1)} MB: ${error.message || error}`);
+          throw new FS.ErrnoError(29); // EIO
+        }
+        return total;
+      },
+      write() { throw new FS.ErrnoError(63); },
+      mmap() { throw new FS.ErrnoError(43); },
+    };
+    return { preload, start, stats };
+  }
+
   // ---------- Loading into the emulator's drive ----------
   // BoxedWine reads this drive with ordinary file calls, so every file must be in
   // the Emscripten filesystem (in memory) while the game runs.
@@ -715,5 +822,5 @@
     };
   }
 
-  Dock.installer = { install, loadIntoDrive, createSaveSync, createTracker, journal, PHASES, CHUNK };
+  Dock.installer = { install, loadIntoDrive, createLeanFile, supportsSyncBlob, createSaveSync, createTracker, journal, PHASES, CHUNK };
 })();
