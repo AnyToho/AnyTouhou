@@ -512,9 +512,12 @@
   // ---------- A big file that stays in browser storage (?lean=1) ----------
   // The 96 MB Wine image is read while Wine starts and almost never afterwards. The blocks that the last start
   // needed are loaded in advance, so the start does not wait; blocks that nobody has read for a while are
-  // forgotten and read again from storage in the rare case that they are needed later.
+  // forgotten and read again from storage in the rare case that they are needed later. Such a read makes the game wait
+  // (up to 24 ms on a Galaxy S25 FE, more than one frame), so a block that was needed late once is kept from then on,
+  // up to LEAN_KEEP, and is loaded in advance and kept at every later start too.
   const LEAN_BLOCK = 256 * 1024;
   const LEAN_IDLE = 20000; // ms without a read before a block is forgotten
+  const LEAN_KEEP = 10 * 1048576; // at most this much is kept although nobody reads it
 
   function createLeanFile({ FS, path, blob, listKey, log = () => {} }) {
     const node = FS.lookupPath(path).node;
@@ -522,7 +525,20 @@
     const count = Math.ceil(size / LEAN_BLOCK);
     const blocks = new Map(); // block number -> { data, used }
     const touched = new Set();
-    const stats = { size, residentBytes: 0, peakBytes: 0, waits: 0, waitMs: 0, slowest: 0, preloaded: 0, failures: 0 };
+    const late = new Set(); // blocks needed again during play; the least recently used one makes room
+    let lateChanged = false;
+    let startedAt = 0;
+    const keepLate = (n) => {
+      if (late.has(n)) return;
+      if ((late.size + 1) * LEAN_BLOCK > LEAN_KEEP) {
+        let oldest = -1;
+        for (const k of late) if (oldest < 0 || (blocks.get(k)?.used || 0) < (blocks.get(oldest)?.used || 0)) oldest = k;
+        late.delete(oldest);
+      }
+      late.add(n);
+      lateChanged = true;
+    };
+    const stats = { size, residentBytes: 0, peakBytes: 0, get keptBytes() { return late.size * LEAN_BLOCK; }, waits: 0, waitMs: 0, slowest: 0, preloaded: 0, failures: 0 };
     const keep = (n, data) => {
       blocks.set(n, { data, used: performance.now() });
       stats.residentBytes += data.length;
@@ -540,18 +556,24 @@
       stats.waits++;
       stats.waitMs += took;
       stats.slowest = Math.max(stats.slowest, took);
-      return keep(n, data);
+      keep(n, data);
+      if (startedAt && performance.now() - startedAt > LEAN_IDLE) keepLate(n); // start-up is over: this one is worth keeping
+      return data;
     };
 
     // The list from the last start, for exactly this image. Without one, everything is loaded once, as before.
     let list = null;
     try {
       const saved = JSON.parse(localStorage.getItem(listKey) || 'null');
-      if (saved && saved.size === size && saved.block === LEAN_BLOCK && Array.isArray(saved.blocks)) list = saved.blocks.filter((n) => Number.isInteger(n) && n >= 0 && n < count);
+      if (saved && saved.size === size && saved.block === LEAN_BLOCK && Array.isArray(saved.blocks)) {
+        const valid = (n) => Number.isInteger(n) && n >= 0 && n < count;
+        list = saved.blocks.filter(valid);
+        if (Array.isArray(saved.late)) for (const n of saved.late.filter(valid).slice(0, LEAN_KEEP / LEAN_BLOCK)) late.add(n);
+      }
     } catch { /* no list */ }
     if (!list || !list.length) list = Array.from({ length: count }, (_, n) => n);
     async function preload() {
-      const wanted = [...new Set(list)].sort((a, b) => a - b);
+      const wanted = [...new Set([...list, ...late])].sort((a, b) => a - b);
       for (let i = 0; i < wanted.length;) { // neighbours in one read, at most 4 MB
         let j = i + 1;
         while (j < wanted.length && wanted[j] === wanted[j - 1] + 1 && j - i < 16) j++;
@@ -570,18 +592,19 @@
     }
 
     const saveList = () => {
-      try { localStorage.setItem(listKey, JSON.stringify({ size, block: LEAN_BLOCK, blocks: [...touched].sort((a, b) => a - b) })); } catch { /* full or blocked */ }
+      try { localStorage.setItem(listKey, JSON.stringify({ size, block: LEAN_BLOCK, blocks: [...touched].sort((a, b) => a - b), late: [...late] })); } catch { /* full or blocked */ }
     };
     let savedCount = 0;
     let timer = 0;
     function start() { // called when a program is started; before that nothing is forgotten
       if (timer) return;
       const now = performance.now();
+      startedAt = now;
       for (const b of blocks.values()) b.used = now;
       timer = setInterval(() => {
         const old = performance.now() - LEAN_IDLE;
-        for (const [n, b] of blocks) if (b.used < old) { blocks.delete(n); stats.residentBytes -= b.data.length; }
-        if (touched.size !== savedCount) { savedCount = touched.size; saveList(); }
+        for (const [n, b] of blocks) if (b.used < old && !late.has(n)) { blocks.delete(n); stats.residentBytes -= b.data.length; }
+        if (touched.size !== savedCount || lateChanged) { savedCount = touched.size; lateChanged = false; saveList(); }
       }, 5000);
     }
 
