@@ -26,9 +26,9 @@
 (() => {
   // Engine files sit next to index.html. Paths are relative, so project pages work too.
   // Test switches, all optional, set in the page address (for example ?engine=jit&glthread=0):
-  //   engine=jit (default) | multiThreadedJit | multiThreaded | release | jitLegacy | jitLegacyNoTail | releaseLegacy | jitLegacyNoTailO3 | jitLegacyNoTailProf | jitLegacyNoTailLean   which engine build to run.
+  //   engine=jit (default) | multiThreadedJit | multiThreaded | release | jitLegacy | jitLegacyNoTail | releaseLegacy | jitLegacyNoTailO3 | jitLegacyNoTailProf | jitLegacyNoTailLean | jitLean   which engine build to run.
   //                   jitLegacyNoTailO3 is jitLegacyNoTail with the engine's own code compiled harder (-O3); it uses the same JIT cache.
-  //                   jitLegacyNoTailLean is jitLegacyNoTail with smaller JIT code (engine-patches/0002); ?lean=1 picks it.
+  //                   jitLegacyNoTailLean is jitLegacyNoTail with smaller JIT code (engine-patches/0002), jitLean is jit with the same change; ?lean=1 picks them.
   //                   jitLegacyNoTailProf is jitLegacyNoTail with the engine's timing counters on: it logs a long "[WASM JIT profile]" line every 5 seconds and runs without the JIT cache (the cache does not fit it), so expect a slow start.
   //                   jitLegacy is picked automatically in browsers without the newer exception format (Safari before 18.4).
   //   jitkeep=1       with the merged JIT cache, keep the engine's copies of blocks it translates during play (memory + storage), as before 20261216c
@@ -75,7 +75,7 @@
   //   disableWasmJitForWrittenCode=true   do not JIT code a program writes itself
   // The log also gets a "[memory]" line whenever the memory use changes by 8 MB or more (see startMemoryReporter).
   const PAGE_PARAMS = new URLSearchParams(location.search);
-  const ENGINE_VARIANTS = ['multiThreadedJit', 'multiThreaded', 'jit', 'release', 'jitLegacy', 'jitLegacyNoTail', 'releaseLegacy', 'jitLegacyNoTailO3', 'jitLegacyNoTailProf', 'jitLegacyNoTailLean'];
+  const ENGINE_VARIANTS = ['multiThreadedJit', 'multiThreaded', 'jit', 'release', 'jitLegacy', 'jitLegacyNoTail', 'releaseLegacy', 'jitLegacyNoTailO3', 'jitLegacyNoTailProf', 'jitLegacyNoTailLean', 'jitLean'];
   const LEGACY_VARIANTS = ['jitLegacy', 'jitLegacyNoTail', 'releaseLegacy', 'jitLegacyNoTailO3', 'jitLegacyNoTailProf', 'jitLegacyNoTailLean']; // made with the older exception format
   // Which WebAssembly exception format this browser understands. These are two tiny modules that
   // only validate where the format is known: one returns an exnref value (Chrome/Edge 137+, Firefox
@@ -90,11 +90,12 @@
   const SUPPORTS_TAIL_CALLS = wasmValid([...HEAD, 1, 4, 1, 96, 0, 0, 3, 2, 1, 0, 10, 6, 1, 4, 0, 0x12, 0, 11]); // return_call
   let VARIANT = ENGINE_VARIANTS.includes(PAGE_PARAMS.get('engine')) ? PAGE_PARAMS.get('engine') : 'jit';
   if (!SUPPORTS_NEW_EH && !LEGACY_VARIANTS.includes(VARIANT)) VARIANT = (SUPPORTS_TAIL_CALLS && !IS_WEBKIT_ENGINE) ? 'jitLegacy' : 'jitLegacyNoTail'; // old Safari/WebKit or no tail calls: the build without them
-  // ?lean=1: test switch, use less memory. The Wine image stays in browser storage (createLeanFile in installer.js), the page
-  // makes Safari drop unused memory (tidyMemory), and the no-tail engine is replaced by the build that makes smaller JIT code
-  // (engine-patches/0002, with its own merged cache). Added 2026-12-25.
+  // ?lean=1: test switch, use less memory. The Wine image and the big game files (music) stay in browser storage, the page
+  // makes the browser drop unused memory (tidyMemory), and the engine is replaced by a build that makes smaller JIT code
+  // (engine-patches/0002, with its own merged cache). Added 2026-12-25; the music, tidying and the smaller engine for
+  // Android and computers (jitLean) 2026-12-27.
   const LEAN = PAGE_PARAMS.get('lean') === '1';
-  if (LEAN && VARIANT === 'jitLegacyNoTail') VARIANT = 'jitLegacyNoTailLean';
+  if (LEAN) VARIANT = { jit: 'jitLean', jitLegacy: 'jitLegacyNoTailLean', jitLegacyNoTail: 'jitLegacyNoTailLean' }[VARIANT] || VARIANT;
   // Flat file names, so every file can be uploaded without folders.
   const IS_TOUCH_APPLE = /iPad|iPhone|iPod|Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1; // iPads report as Macintosh
   // Devices where every megabyte counts: Apple touch devices, and anything that says it has 4 GB or less
@@ -138,7 +139,7 @@
     'front.anm', 'music01.anm', 'music02.anm', 'replay00.anm', 'result01.anm', 'text.anm',
     'title01.anm', 'title01s.anm', 'title04.anm', 'title04s.anm',
   ];
-  const BUILD_ID = '20261225a';
+  const BUILD_ID = '20261227a';
 
   // Fetches one file of the site as bytes; null when it is not there.
   async function fetchSiteBytes(url) {
@@ -184,13 +185,15 @@
   }
   const D3D8WRAP_ZIP = D3D8WRAP ? `d3d8wrap-${BREAKS ? 'breaks' : D3D8WRAP}.zip` : ''; // overlay: C:/webgl/d3d8.dll (the wrapper), d3d8_real.dll (the original) and C:/d3d8wrap.cfg
   if (AUTOPILOT) document.documentElement.classList.add('blind');
-  const ENGINE_BASE = { multiThreadedJit: 'boxedwine', jitLegacy: 'boxedwine-jit-legacy', jitLegacyNoTail: 'boxedwine-jit-legacy-notail', releaseLegacy: 'boxedwine-release-legacy', jitLegacyNoTailO3: 'boxedwine-jit-legacy-notail-o3', jitLegacyNoTailProf: 'boxedwine-jit-legacy-notail-prof', jitLegacyNoTailLean: 'boxedwine-jit-legacy-notail-lean' }[VARIANT] || `boxedwine-${VARIANT}`;
+  const ENGINE_BASE = { multiThreadedJit: 'boxedwine', jitLegacy: 'boxedwine-jit-legacy', jitLegacyNoTail: 'boxedwine-jit-legacy-notail', releaseLegacy: 'boxedwine-release-legacy', jitLegacyNoTailO3: 'boxedwine-jit-legacy-notail-o3', jitLegacyNoTailProf: 'boxedwine-jit-legacy-notail-prof', jitLegacyNoTailLean: 'boxedwine-jit-legacy-notail-lean', jitLean: 'boxedwine-jit-lean' }[VARIANT] || `boxedwine-${VARIANT}`;
   // The engine's JavaScript glue carries AnyTouhou patches (shared JIT cache groups, 20261216c), so it is fetched per build.
   const ENGINE_JS = `${ENGINE_BASE}.js?v=${BUILD_ID}`;
   // Each engine build gets its own JIT cache file; the page asks for that one first (see the fetch hook).
   // ?jitfrom=<engine> is a test switch: use the cache files made for another engine build (they only exist for
   // jitLegacyNoTail so far). The page checks nothing about whether they fit, so try it on a spare run first.
-  const JIT_FILE_VARIANT = ENGINE_VARIANTS.includes(PAGE_PARAMS.get('jitfrom')) ? PAGE_PARAMS.get('jitfrom') : VARIANT;
+  // jitLean and jitLegacyNoTailLean generate the same blocks (only the engine's own code differs), so with ?jitshare=1
+  // jitLean uses the other one's file. Not by default: 4.6 ms per frame with it, 4.0 without (Chrome 158, 3 runs each).
+  const JIT_FILE_VARIANT = ENGINE_VARIANTS.includes(PAGE_PARAMS.get('jitfrom')) ? PAGE_PARAMS.get('jitfrom') : VARIANT === 'jitLean' && PAGE_PARAMS.get('jitshare') === '1' ? 'jitLegacyNoTailLean' : VARIANT;
   const SHARED_CACHE_SOURCE = 'jitLegacyNoTail'; // the engine build the merged caches were recorded on
   // Builds that use those caches as well. jitLegacyNoTailO3 makes the same kind of code (no tail calls), so it always
   // does. jit and jitLegacy only with ?jitshare=1: they make faster tail-call code themselves, and on a Galaxy S25 FE
@@ -244,15 +247,16 @@
   let startup = Promise.resolve();
   let exeList = [];
   let running = false;    // true once a program has been started
-  // ?lean=1 on Safari: help the browser throw away what is no longer used. Safari's collector mostly looks at the size of
+  // ?lean=1: help the browser throw away what is no longer used. Safari's collector mostly looks at the size of
   // the JavaScript heap, so hundreds of MB of unused emulator memory and compiled code can wait for a long time. After a
   // reload even the whole emulator of the page before may stay (measured in WebKit 18.2: up to 2.7 GB instead of 1.2 GB).
   // WebKit does run a full collection by itself when a page creates several WebAssembly memories, because it only allows
   // a few at a time. They are reserved address space that nobody writes to, so they take no real memory. Canary objects
   // show when the collection has happened. (Two other ways were tried and dropped: large empty ArrayBuffers, which WebKit
   // sometimes does fill, and removing iframes, which leave objects of their own behind.)
-  // This runs while nobody plays: at page start, after loading, and twice while Wine and the game start. ?tidy=0: off.
-  const NEEDS_NUDGE = LEAN && IS_WEBKIT_ENGINE && typeof WeakRef === 'function' && PAGE_PARAMS.get('tidy') !== '0';
+  // Chrome does the same: 26 ms after the first such memory an unused 200 MB was gone, against 5 s without (Chrome 158).
+  // This runs while nobody plays: at page start, after loading, and in Safari twice while Wine and the game start. ?tidy=0: off.
+  const NEEDS_NUDGE = LEAN && typeof WeakRef === 'function' && PAGE_PARAMS.get('tidy') !== '0';
   let tidying = null;
   function tidyMemory(reason) {
     if (!NEEDS_NUDGE) return Promise.resolve(false);
@@ -264,13 +268,15 @@
       const watch = (list) => list.map((c) => new WeakRef(c));
       let rounds = 0;
       let longest = 0;
-      // Half of a group is enough: Safari also keeps objects whose address happens to be on the stack.
+      // Half of a group is enough: browsers also keep objects whose address happens to be on the stack.
       const until = async (refs) => {
         while (refs.filter((r) => r.deref()).length > COUNT / 2) {
           if (rounds >= 40) return false;
           rounds++;
+          // Chrome collects inside the next call, and an object looked at in this task would survive that.
+          if (!IS_WEBKIT_ENGINE) await pause(0);
           const t0 = performance.now();
-          try { new WebAssembly.Memory({ initial: 8192, maximum: 8192 }); } catch { /* no room: WebKit has just collected */ }
+          try { new WebAssembly.Memory({ initial: 8192, maximum: 8192 }); } catch { /* no room: the browser has just collected */ }
           longest = Math.max(longest, performance.now() - t0);
           await pause(30); // a WeakRef that was looked at stays alive until the current task ends
         }
@@ -312,7 +318,7 @@
   const LAZY_JIT_MAX = PAGE_PARAMS.get('jitmax') === 'all' ? Infinity : (Number(PAGE_PARAMS.get('jitmax')) > 0 ? Math.floor(Number(PAGE_PARAMS.get('jitmax'))) : 2000);
   const LAZY_JIT_FORMAT = 2;              // stored index layout; a different number means unpack again
   const LAZY_JIT_BATCH = 48;              // blocks inflated at the same time while unpacking
-  const LAZY_JIT_VARIANTS = ['jit', 'jitLegacy', 'jitLegacyNoTail', 'jitLegacyNoTailO3', 'jitLegacyNoTailLean']; // single-thread builds; the others register blocks natively
+  const LAZY_JIT_VARIANTS = ['jit', 'jitLegacy', 'jitLegacyNoTail', 'jitLegacyNoTailO3', 'jitLegacyNoTailLean', 'jitLean']; // single-thread builds; the others register blocks natively
   const JIT_NAME = /^(v\d+-[0-9a-f]+-[0-9a-f]+)\.wasm$/;
   const lazyJit = {
     mode: ['eager', 'off', 'reload', 'flat'].includes(PAGE_PARAMS.get('jitcache')) ? PAGE_PARAMS.get('jitcache') : (VARIANT === 'jitLegacyNoTailProf' ? 'off' : 'lazy'),
@@ -739,6 +745,7 @@
         throw new Error('this browser cannot read stored data on demand');
       }
       const file = await findJitCacheFile();
+      if (!file && LEAN) installGroupedNoKeep();
       if (!file) { log('JIT cache: no cache file next to the page, the game translates code itself', 'jit'); return; }
       lazyJit.block = true; // from here on the engine must never load the zip itself
       db = await lazyJitDb();
@@ -949,7 +956,12 @@
   // in the same time (late timer = the page's code was blocked; on-time timer = only drawing was held up),
   // and which housekeeping jobs ran in that time and how long each took. Every minute one line adds up
   // what the housekeeping cost in total.
+  // The page can keep running while the game itself shows nothing new (loading a stage, translating code), and the two
+  // clocks above do not see that: on 2026-12-27 a phone log had pauses of 1 to 3 s and "0 stalls". So the engine's own
+  // finished pictures are watched too (watchPictures): 250 ms or more between two of them is one "[freeze]" line with
+  // what happened in that time.
   const stallWatch = {
+    blockedMs: 0, shaderMs: 0, pictures: null,
     recent: [], total: {}, count: 0, longest: 0, worstLate: 0, shown: 0, minuteAt: 0,
     mark(name, t0) {
       const ms = performance.now() - t0;
@@ -1002,6 +1014,8 @@
       const late = now - lastTick - 50;
       lastTick = now;
       if (late > lateMax) { lateMax = late; lateAt = now; }
+      if (late > 0) sw.blockedMs += late;
+      sw.pictures?.tick(now);
     }, 50);
     const frame = (ts) => {
       const now = performance.now();
@@ -1023,14 +1037,87 @@
       if (!sw.minuteAt) sw.minuteAt = now;
       if (now - sw.minuteAt >= 60000) {
         const parts = Object.entries(sw.total).map(([n, ms]) => `${n} ${ms.toFixed(0)} ms`).join(', ');
-        log(`last minute: ${sw.count} stalls of 250 ms or more, longest ${sw.longest.toFixed(0)} ms; site housekeeping in total: ${parts || 'nothing measured'}`, 'stall');
+        log(`last minute: page ${sw.count} stalls of 250 ms or more, longest ${sw.longest.toFixed(0)} ms; site housekeeping in total: ${parts || 'nothing measured'}`, 'stall');
+        sw.pictures?.summary('last minute');
         sw.count = 0; sw.longest = 0; sw.total = {}; sw.minuteAt = now;
       }
       requestAnimationFrame(frame);
     };
     requestAnimationFrame(frame);
     document.addEventListener('visibilitychange', () => { lastRaf = 0; lateMax = 0; lastTick = performance.now(); });
-    log('Stall watch is on: freezes of 250 ms or more are logged as [stall] lines with their likely cause.', 'stall');
+    log('Stall watch is on: when the page stands still for 250 ms or more there is a [stall] line, when the game shows no new picture for 250 ms or more a [freeze] line, each with the likely cause.', 'stall');
+  }
+
+  // Called when a program is started. The engine ends every finished Direct3D/OpenGL picture with one WebGL flush()
+  // (glSwapBuffers in its sdlgl.cpp), whichever way the picture then reaches the page, so that one function gets a
+  // wrapper that does a few additions per picture. Programs that draw plain windows (custom.exe) stand still by nature
+  // and are not watched. Multi-thread builds draw in a worker, which this page cannot see.
+  function watchPictures() {
+    if (WATCH_OFF || stallWatch.pictures || !/^(jit|release)/.test(VARIANT)) return;
+    const sw = stallWatch;
+    // Building shaders blocks the game. These calls are rare, so timing them costs nothing during play.
+    for (const Context of [globalThis.WebGLRenderingContext, globalThis.WebGL2RenderingContext]) {
+      for (const name of ['compileShader', 'linkProgram', 'getShaderParameter', 'getProgramParameter', 'getUniformLocation']) {
+        const original = Context?.prototype[name];
+        if (typeof original !== 'function') continue;
+        Context.prototype[name] = function () {
+          const t0 = performance.now();
+          try { return original.apply(this, arguments); } finally { sw.shaderMs += performance.now() - t0; }
+        };
+      }
+    }
+    const startedAt = performance.now();
+    const counters = () => {
+      const jit = (typeof Module !== 'undefined' && Module && Module.wasmJitStats) || {};
+      const image = leanFile?.stats, files = Dock.installer?.lazy?.stats;
+      return {
+        blocked: sw.blockedMs, shader: sw.shaderMs, fresh: jit.misses | 0, cached: jit.hits | 0,
+        waits: (image?.waits || 0) + (files?.blocks || 0), waitMs: (image?.waitMs || 0) + (files?.readMs || 0),
+      };
+    };
+    const why = (from) => {
+      const now = counters();
+      const parts = [];
+      const add = (value, text) => { if (value > 0) parts.push(text); };
+      add(now.fresh - from.fresh, `${now.fresh - from.fresh} new blocks of code translated`);
+      add(now.cached - from.cached, `${now.cached - from.cached} blocks taken from the cache`);
+      add(Math.round(now.shader - from.shader), `shaders built for ${Math.round(now.shader - from.shader)} ms`);
+      add(now.waits - from.waits, `${now.waits - from.waits} reads from storage waited for (${Math.round(now.waitMs - from.waitMs)} ms)`);
+      parts.push(`the page itself was blocked for ${Math.round(now.blocked - from.blocked)} ms`);
+      return parts.join(', ');
+    };
+    let last = 0, before = null, told = false, first = true, drawn = 0, lines = 0;
+    let freezes = 0, longest = 0, slow = 0, frozenMs = 0;
+    const picture = () => {
+      const now = performance.now();
+      drawn++;
+      if (first) { first = false; log(`first game picture ${((now - startedAt) / 1000).toFixed(1)} s after Run`, 'freeze'); }
+      if (last) {
+        const gap = now - last;
+        if (gap >= 250) {
+          freezes++; frozenMs += gap; longest = Math.max(longest, gap);
+          if (++lines <= 400) log(`no new game picture for ${Math.round(gap)} ms; in that time: ${why(before)}`, 'freeze');
+        } else if (gap >= 100) slow++;
+      }
+      last = now; told = false; before = counters();
+    };
+    for (const Context of [globalThis.WebGLRenderingContext, globalThis.WebGL2RenderingContext]) {
+      const flush = Context?.prototype.flush;
+      if (typeof flush === 'function') Context.prototype.flush = function () { flush.call(this); picture(); };
+    }
+    document.addEventListener('visibilitychange', () => { last = 0; }); // a hidden page is not a freeze
+    sw.pictures = {
+      tick(now) { // still frozen: say so once, in case the tab dies before the next picture
+        if (!last || told || document.hidden || now - last < 5000) return;
+        told = true;
+        log(`no new game picture for 5 s so far (loading, frozen or closed); in that time: ${why(before)}`, 'freeze');
+      },
+      summary(when) {
+        if (!drawn) return;
+        log(`${when}: ${drawn} game pictures, ${freezes} freezes of 250 ms or more${freezes ? ` (longest ${Math.round(longest)} ms, ${Math.round(frozenMs)} ms together)` : ''}, ${slow} pauses of 100 to 250 ms`, 'freeze');
+        drawn = 0; freezes = 0; longest = 0; slow = 0; frozenMs = 0;
+      },
+    };
   }
 
   const repeats = new Map();
@@ -1518,7 +1605,7 @@
     }
     navigator.serviceWorker?.addEventListener('controllerchange', () => log('Service worker changed', 'page'));
 
-    log('Build 20261225a (Boxedwine 26R2, Wine 11 image)', 'env');
+    log('Build 20261227a (Boxedwine 26R2, Wine 11 image)', 'env');
     if (D3D8WRAP_IGNORED) log(`?d3d8wrap=${D3D8WRAP_IGNORED} is not known in this build (known: merge, adaptive, drop, skip4, rprof, rhold, rprof2, rlog, rstats, rsplit, radapt, radapt0, rfuse, off); the default wrapper (${D3D8WRAP}) is used instead.`, 'env');
     log(`Browser: ${navigator.userAgent}`, 'env');
     log(`Device: memory class ${LOW_MEMORY_DEVICE ? 'low' : 'normal'}, deviceMemory ${DEVICE_MEMORY_GB ? `${DEVICE_MEMORY_GB} GB` : 'not given'}, pointer ${COARSE_POINTER ? 'coarse (touch)' : 'fine (mouse)'}, fullscreen ${document.fullscreenEnabled ? 'yes' : 'no'}, wake lock ${navigator.wakeLock ? 'yes' : 'no'}, cache files for engine ${JIT_FILE_VARIANT}`, 'env');
@@ -1532,6 +1619,7 @@
 
   function setupLogButtons() {
     $('log-copy').addEventListener('click', async () => {
+      stallWatch.pictures?.summary('since the last summary');
       try {
         await navigator.clipboard.writeText(entries.join('\n'));
         setStatus(`Copied ${entries.length} log lines.`);
@@ -1540,6 +1628,7 @@
       }
     });
     $('log-download').addEventListener('click', () => {
+      stallWatch.pictures?.summary('since the last summary');
       const link = document.createElement('a');
       link.href = URL.createObjectURL(new Blob([entries.join('\n')], { type: 'text/plain' }));
       link.download = 'anytouhou-log.txt';
@@ -2964,7 +3053,7 @@
 
       setStatus('Loading the game into the emulator…');
       const root = `${Config.d_drive}/${GAME_DIR}`;
-      const wantLazy = PAGE_PARAMS.get('lazy') === '1' || PAGE_PARAMS.get('lazybgm') === '1' || (PAGE_PARAMS.get('lazy') !== '0' && LOW_MEMORY_DEVICE); // lazy is on by default on iPad/iPhone and on devices with 4 GB or less; ?lazy=0 turns it off
+      const wantLazy = PAGE_PARAMS.get('lazy') === '1' || PAGE_PARAMS.get('lazybgm') === '1' || (PAGE_PARAMS.get('lazy') !== '0' && (LOW_MEMORY_DEVICE || LEAN)); // lazy is on by default on iPad/iPhone, on devices with 4 GB or less and with ?lean=1; ?lazy=0 turns it off
       const lazy = wantLazy
         ? {
           minSize: (Number(PAGE_PARAMS.get('lazymin')) || 4096) * 1024,
@@ -3491,9 +3580,12 @@
   }
 
   function runProgram() {
+    watchPictures();
     leanFile?.start(); // from here on, pieces of the Wine image that nobody reads are forgotten
-    setTimeout(() => tidyMemory('while Wine starts'), 12000);
-    setTimeout(() => tidyMemory('while the game starts'), 30000);
+    if (IS_WEBKIT_ENGINE) { // Chrome frees this by itself while the game runs: 541 MB without these two, 528 and 537 with them
+      setTimeout(() => tidyMemory('while Wine starts'), 12000);
+      setTimeout(() => tidyMemory('while the game starts'), 30000);
+    }
     try {
       // The engine adds LANG/LC_ALL=en_US.UTF-8 only when they are not given. glibc lets LC_ALL
       // override LANG, so this one value is enough. The shell's env parameter needs quoted
@@ -3517,6 +3609,7 @@
 
   // A running engine cannot be unloaded, so stopping means saving and reloading.
   async function stop() {
+    stallWatch.pictures?.summary('since the last summary');
     $('stop').disabled = true;
     releaseAll();
     if (engineLoaded && window.FS) {
