@@ -1,7 +1,32 @@
-Hello!
-thanks for looking into this project. this project is a project that tries to run touhou06 and onward on web! while technically this is a windows emulator, I modified it to make it run touhou games efficiently. I’m pretty proud of this project as i can run touhou06 on my iPad 8th gen, s25fe etc.
-AnyTouhou project is supposed to be a universal emulator, but it’s still in development. if you’d like to help me, notify me!
+# AnyTouhou
 
+Hello! Thanks for looking into this project.
+
+AnyTouhou tries to run Touhou 6 and onward on the web, with no app to install. Technically it's a Windows
+emulator ([Boxedwine](https://github.com/danoon2/Boxedwine), which runs Wine in the browser), but I modified it
+to run Touhou games efficiently. I'm pretty proud of it, as I can run Touhou 6 on my iPad 8th gen, S25 FE etc.
+
+It's supposed to be a universal emulator, but it's still in development. If you'd like to help me,
+[open an issue](https://github.com/AnyToho/AnyTouhou/issues)!
+
+**Try it: https://anytoho.github.io/AnyTouhou/**
+
+## How to play
+
+You need your own copy of the game. No game files are included here, and yours stay on your device.
+
+1. Open the site and wait for the base Wine image to download (about 100 MB, only the first time).
+2. Choose your game as a .zip or a folder, then press **Launch** to install it.
+3. When the page reloads, press **Launch** again to play.
+
+Phones and tablets get touch controls automatically. Your scores and replays are saved in your browser, so
+clearing the site's data deletes them.
+
+## What works
+
+- Touhou 6 is the only game I've played on it so far. Later games are not tested yet.
+- Touhou 6 shows its dialogue and endings in English, using the
+  [Touhou Patch Center](https://www.thpatch.net/)'s translation. All credit for it goes to their translators.
 
 ## To do
 

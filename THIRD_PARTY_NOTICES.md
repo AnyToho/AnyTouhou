@@ -76,7 +76,7 @@ translated line are shown in the page histories on thpatch.net (for example http
 
 | Files | What they are | Status |
 |---|---|---|
-| `thcrap/repos/thpatch/lang_en/th06/spells.js`, `stages.js`, `musiccmt.js` | Spell card, stage and music comment names in English | thpatch.net says its translation pages are CC BY-SA 4.0 (https://creativecommons.org/licenses/by-sa/4.0/). **Not re-confirmed per page**; the live pages could not be opened during the last check. |
+| `thcrap/repos/thpatch/lang_en/th06/spells.js`, `stages.js`, `musiccmt.js` | Spell card, stage and music comment names in English | thpatch.net says its translation pages are CC BY-SA 4.0 (https://creativecommons.org/licenses/by-sa/4.0/). The site footer, read on 2026-12-27, says "Content is available under Creative Commons Attribution-ShareAlike 4.0 International unless otherwise noted". **Not checked page by page** for such notes. |
 | `thcrap/repos/thpatch/lang_en/th06/msg*.dat.jdiff` (dialogue), `end*.end.jdiff` (ending text), `patches/th06-en.json` (our JSON conversion of the same dialogue and ending text) | English story and ending scripts | **Uncertain.** The thpatch.net TH06 page is understood to say that no license is given for its scripts, so CC BY-SA 4.0 cannot simply be assumed for them. Ending text also falls under ZUN's rule below. To be confirmed with the Touhou Patch Center before release. |
 
 Changes by AnyToho: none to the text. `patches/th06-en.json` is a format conversion. If these texts are
