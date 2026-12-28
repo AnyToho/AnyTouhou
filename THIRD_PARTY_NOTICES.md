@@ -26,6 +26,8 @@ relicensed under the GPL.
   `wine11-webgl-filesystems-v48-rgb565-transfers-20261124`, patch manifest
   `tools/testing/wine/webgl-test-divergences-v58.json`). Those changes to Wine are Boxedwine's.
 - License: GNU Lesser General Public License, version 2.1 or later.
+- `wasm-jit-*.zip` hold a machine translation of code from the base image, mainly Wine, made by Boxedwine's engine;
+  `reg-sound.zip` holds Wine registry text. No code of the game program is in them. See `SOURCE.md`.
 - Image file: `TinyCore15Wine11.0-web-ja.zip`, hosted at
   https://huggingface.co/datasets/AnyToho/boxedwine-base
 

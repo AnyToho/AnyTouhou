@@ -1,6 +1,6 @@
 {
  "schema": "anytouhou-provenance/1",
- "generated": "2026-12-21",
+ "generated": "2026-12-28",
  "note": "Machine-readable summary of where the pieces of AnyTouhou come from. 'verification' values: pinned = exact upstream commit identified; sha256-matched = file hashes equal the upstream manifest; byte-identical = file equals upstream file; rebuilt = rebuilt from the source in this repo and compared; version-read = version read from the file itself; strings-only = identified from strings in a binary; unverified = not checked. Not legal advice.",
  "components": [
   {
@@ -27,14 +27,16 @@
     "boxedwine*.js",
     "boxedwine-*.wasm"
    ],
-   "upstream": "https://github.com/danoon2/Boxedwine; changes in https://github.com/AnyToho/AnyTouhou_Engine (branch variants-out), shown in engine-patches/",
+   "upstream": "https://github.com/danoon2/Boxedwine; changes in https://github.com/AnyToho/AnyTouhou_Engine (branches variants, lean-engine, track-engine), shown in engine-patches/",
    "license": "GPL-2.0-or-later",
    "verification": "mapped to build sources by SHA-256 in an earlier check; exact engine commit not recorded here; see repo-binaries.sha256",
    "groups": {
     "boxedwine.wasm": "multiThreadedJit build",
     "boxedwine-multiThreaded, boxedwine-release, boxedwine-release-legacy": "unpatched builds",
     "boxedwine-jit, boxedwine-jit-legacy, boxedwine-jit-legacy-notail": "variants-out builds with engine-patches/0001",
-    "boxedwine-jit-legacy-notail-o3, -prof": "test builds"
+    "boxedwine-jit-legacy-notail-o3, -prof": "test builds",
+    "boxedwine-jit-legacy-notail-lean, boxedwine-jit-lean": "engine-patches/0001 and 0002, share_groups.py, share_instances.py",
+    "boxedwine-jit-legacy-notail-track": "engine-patches/0001, 0002 and 0003, share_groups.py, share_instances.py"
    }
   },
   {
@@ -43,6 +45,25 @@
     "engine-patches/share_groups.py"
    ],
    "verification": "rebuilt: reproduces the shipped boxedwine-jit.js byte for byte from the pristine variants-out build"
+  },
+  {
+   "name": "Stored translated code",
+   "files": [
+    "wasm-jit-modules-jitLegacyNoTail.zip",
+    "wasm-jit-grouped-jitLegacyNoTail.zip",
+    "wasm-jit-grouped-big-jitLegacyNoTail.zip",
+    "wasm-jit-grouped-jitLegacyNoTailLean.zip"
+   ],
+   "license": "that of the translated programs (mainly Wine, LGPL-2.1-or-later) and Boxedwine (GPL-2.0-or-later)",
+   "verification": "addresses of all pieces read on 2026-12-28: none in the game program's range"
+  },
+  {
+   "name": "Wine registry overlay",
+   "files": [
+    "reg-sound.zip"
+   ],
+   "license": "Wine configuration text (LGPL-2.1-or-later)",
+   "verification": "contents read on 2026-12-28"
   },
   {
    "name": "Wine",
@@ -108,7 +129,7 @@
    "origin": "https://srv.thpatch.net/lang_en/",
    "license": "CC BY-SA 4.0 claimed for translation text; scripts uncertain",
    "verification": "sizes compared with a thcrap install; license not confirmed",
-   "permission": "pending (contact network@thpatch.net)"
+   "permission": "pending (Touhou Patch Center Discord, https://discord.thpatch.net/; asked 2026-12-27, no answer from the team that settles it)"
   },
   {
    "name": "nmlgc patch configuration",
@@ -126,6 +147,15 @@
    ],
    "reason": "edited game graphics / modified game data without clear permission",
    "still_in_git_history_before": "c7bb570"
+  },
+  {
+   "name": "Site background picture",
+   "files": [
+    "bg.jpg"
+   ],
+   "origin": "made by ToFo (GitHub: AnyToho) with PixAI and ChatGPT",
+   "license": "not under the GPL, see THIRD_PARTY_NOTICES.md",
+   "verification": "confirmed by the owner on 2026-12-17"
   }
  ],
  "hash_manifests": {
@@ -137,7 +167,6 @@
   "permission for nmlgc material and edited game pictures",
   "written offer for Wine, BusyBox, glibc and other Tiny Core sources not yet reviewed by a lawyer",
   "upstream source archives not mirrored",
-  "full clean browser install test not run",
-  "bg.jpg ownership not confirmed"
+  "full clean browser install test not run"
  ]
 }

@@ -8,7 +8,8 @@ AnyTouhou has three layers, each with its own license:
    patches (LGPL-2.1-or-later), the Tiny Core Linux 15 userland and its libraries (GPL, LGPL, MIT, BSD and
    others) and the Noto Sans font (SIL OFL 1.1). Each stays under its own license; where AnyToho
    changed one (the Boxedwine patches in `engine-patches/`) the change is listed there. Source: below.
-3. **Third-party content**: translation data (CC BY-SA 4.0 for the Touhou Patch Center English text; no license
+3. **Third-party content**: translation data (the Touhou Patch Center's names of spell cards, stages and music are
+   CC BY-SA 4.0 by its site notice; the license of the dialogue and ending scripts is not confirmed; no license
    found for the nmlgc patch data) and the games themselves (ZUN / Team Shanghai Alice, never included).
    See `THIRD_PARTY_NOTICES.md`.
 
@@ -19,12 +20,13 @@ source is, as the GPL requires.
 - **Upstream source:** https://github.com/danoon2/Boxedwine at commit
   `0fa70a84992fb5bf638f05eaf889e0b465282d90`, built with Emscripten 5.0.7.
 - **Build recipes:** https://github.com/AnyToho/AnyTouhou_Engine. Branch `main` has the plain build
-  workflows. Branch `variants` has the workflow that applies our patch and builds the three
-  patched engines (outputs on branch `variants-out`). The earlier unpatched builds came from the
+  workflows. Branch `variants` has the workflow that applies patch 0001 and builds the three
+  patched engines (outputs on branch `variants-out`); branch `lean-engine` builds the two lean engines (patches 0001
+  and 0002) and branch `track-engine` the tracker engine (patches 0001 to 0003). The earlier unpatched builds came from the
   same workflow files, run in the repository Eywkzuum/AnyTouhou-Engine.
 - **Our changes to Boxedwine:** `engine-patches/` in this repository. It lists each change, its
-  date and the files it affects: one C++ patch applied before building, and one script applied to
-  the built `.js` glue files.
+  date and the files it affects: three C++ patches applied before building, two scripts applied to
+  the built `.js` glue files, and one script that rewrites the stored translated code.
 - **`boxedwine-shell.js`** is unchanged from the upstream commit.
 
 | Engine file here | Built from |
@@ -38,6 +40,16 @@ source is, as the GPL requires.
 | `wasm-jit-grouped-jitLegacyNoTailLean.zip` | the blocks of `wasm-jit-modules-jitLegacyNoTail.zip`, rewritten by `engine-patches/compact_jit_cache.mjs` and grouped by Boxedwine's own cache pipeline; checked with `engine-patches/test_compact_jit_cache.mjs`. Used only with `?lean=1`, added 2026-12-25 |
 | `boxedwine-jit-legacy-notail-o3.*`, `-prof.*` | test builds of the single-thread JIT with other build flags (no C++ patch); the `.js` files have `share_groups.py` applied |
 
+| `wasm-jit-modules-jitLegacyNoTail.zip` | stored translated code: 18,720 small WebAssembly pieces that the engine itself made while running Wine and Tiny Core code from the base image, recorded in December 2026. The game program's own code was left out when recording (no piece has an address below `0x10000000`; the game's program sits at `0x00400000`) |
+| `wasm-jit-grouped-jitLegacyNoTail.zip` | the same 18,720 pieces, grouped by Boxedwine's `boxedwine-wasm-jit-cache-pipeline.mjs --no-direct-calls` |
+| `wasm-jit-grouped-big-jitLegacyNoTail.zip` | those pieces plus 10,855 more recorded with our own test program and `d3d8wrap`, grouped the same way. Used only with `?jitbig=1` |
+
+The stored translated code is a machine translation of the programs it was recorded from, so it stays under their
+licenses (mainly Wine, LGPL-2.1-or-later, and Boxedwine for the parts its translator adds, GPL-2.0-or-later). Their
+source is described below and above.
+
+- **`reg-sound.zip`** holds three small text files: the nearly empty registry that Wine writes by itself in the base
+  image, plus the entry for Wine's sound device class. It is configuration, not a program.
 - **`d3d8wrap/`** is the source of the proxy Direct3D 8 library (see its README).
   **`d3d8adaptive/`** (with `build-b/` and `build-d/`) and **`d3d8breaks/`** hold the source of the add-on libraries, with build scripts.
 - **Everything else** (the page, installer, archive reader, thcrap code) is plain source and needs no build.
