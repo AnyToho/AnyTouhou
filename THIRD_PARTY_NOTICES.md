@@ -123,6 +123,17 @@ older commits (up to `c7bb570`); whether to rewrite that history is the owner's 
 thcrap itself (https://github.com/thpatch/thcrap) is released into the public domain under the Unlicense; its
 README gives that for thcrap and its modules, and says nothing about these patch repositories.
 
+### 4. Loaded from the Touhou Patch Center's servers (`?patch=stream`, a test switch since 2026-12-28)
+
+With this switch the player's own browser fetches the English patch for Touhou 6 (texts, pictures and layout files)
+directly from the servers named in the patches' own `patch.js` files (`srv.thpatch.net`, `mirrors.thpatch.net`,
+`thcrap.nmlgc.net`), as thcrap does on a PC, and keeps it in that browser. Those files are **not part of this
+repository** and AnyTouhou does not claim any license for them. **License status: not verified yet**, in particular
+for the pictures (which contain ZUN's artwork) and nmlgc's `.anm` files. The servers allow web pages to read the files;
+that is a technical setting, not a license. All credit for the translation goes to the Touhou Patch Center community,
+https://www.thpatch.net/. `thcrap-stream.js`, `thcrap-repos.js` and `thcrap-bake.js`, which fetch the data and
+put it into the player's copy of the game, are AnyToho's own code under this project's license.
+
 ### Release status
 
 This release is the "permission-free" build: it does **not** contain the edited game pictures, `th06logo.jpg`

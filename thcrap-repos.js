@@ -59,7 +59,8 @@
   }
 
   // load({ fetchBytes, game, patch, log })
-  //   fetchBytes(url) -> Uint8Array, or null when the file is not there
+  //   fetchBytes(url, crc) -> Uint8Array, or null when the file is not there; crc is what files.js says (none for
+  //                   patch.js and files.js themselves)
   //   game            'th06'
   //   patch           'thpatch/lang_en' (the language patch; its dependencies are found from patch.js)
   // Returns null when the patch is not on the site at all, otherwise
@@ -97,8 +98,9 @@
     // The stack, lowest first. Each patch's files.js lists what it has.
     const chosen = new Map(); // 'name under the game folder' -> { patch, crc }
     const prefix = `${game}/`;
-    for (const id of order) {
-      const raw = await fetchBytes(`${base}${id}/files.js`);
+    const lists = await Promise.all(order.map((id) => fetchBytes(`${base}${id}/files.js`)));
+    for (const [index, id] of order.entries()) {
+      const raw = lists[index];
       if (!raw) { log(`Patch ${id} has no files.js, so its files cannot be listed; skipped.`); continue; }
       let list;
       try { list = parseJson(raw); } catch (error) { log(`Patch ${id}: files.js is not valid JSON (${error.message}); skipped.`); continue; }
@@ -123,7 +125,7 @@
     }
 
     await pool(jobs, async ({ name, lower, entry }) => {
-      const bytes = await fetchBytes(`${base}${entry.patch}/${game}/${name}`);
+      const bytes = await fetchBytes(`${base}${entry.patch}/${game}/${name}`, entry.crc);
       if (!bytes) { bad.push(name); return; }
       if (crc32(bytes) !== entry.crc) crcDiffers.push(name);
       if (/\.jdiff$/.test(lower)) {

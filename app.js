@@ -41,6 +41,7 @@
   //   record=1        record the JIT cache; a button then saves a Wine-only copy (see saveJitCache)
   //   lazy=1          keep the game's big files (music and so on) in browser storage and read them when the game asks, not in memory (see createLazyFiles); lazybgm=1 means the same
   //   english=0       turn the install-time English text patch (TH06 dialogue and endings) off
+  //   patch=stream    test switch: get the English patch from the Touhou Patch Center's servers (thcrap-stream.js). Added 2026-12-28
   //   images=0        keep the English text patch but leave the menu and picture translations off (TH06)
   //   hold=N          touch controls: a key stays down at least N ms (default 30; 110 was the old value)
   //   lazycache=N     with lazy: MB of recently read blocks kept in memory (default 16)
@@ -141,6 +142,7 @@
   const BREAKS = PAGE_PARAMS.get('breaks') === '1' && D3D8WRAP === 'merge';
   const ENGLISH = PAGE_PARAMS.get('english') !== '0'; // install-time English text patch for TH06 (thcrap-bake.js); ?english=0 turns it off
   const ENGLISH_IMAGES = PAGE_PARAMS.get('images') !== '0'; // menu, HUD and title picture translations; ?images=0 turns them off
+  const STREAM = ENGLISH && PAGE_PARAMS.get('patch') === 'stream'; // see thcrap-stream.js
   // Games that have a text and picture handler in thcrap-bake.js. Other games start as they are.
   const ENGLISH_GAMES = new Set(['th06']);
   // Old flat layout, used only when thcrap/repos/ is not on the site: these picture and layout files are looked
@@ -153,7 +155,7 @@
     'front.anm', 'music01.anm', 'music02.anm', 'replay00.anm', 'result01.anm', 'text.anm',
     'title01.anm', 'title01s.anm', 'title04.anm', 'title04s.anm',
   ];
-  const BUILD_ID = '20261228i';
+  const BUILD_ID = '20261228j';
 
   // Fetches one file of the site as bytes; null when it is not there.
   async function fetchSiteBytes(url) {
@@ -167,12 +169,17 @@
   // files (patches/th06-en.json plus loose pictures) only when that folder is not on the site.
   async function loadEnglishData(game) {
     const english = { patches: {}, log: (text) => log(text, 'english') };
-    const found = Dock.thcrapRepos ? await Dock.thcrapRepos.load({ fetchBytes: fetchSiteBytes, game, log: english.log }) : null;
+    let found = null;
+    if (STREAM && Dock.thcrapStream) {
+      const stream = await Dock.thcrapStream.create({ game, crc32: Dock.thcrapRepos.crc32, fetchLocal: fetchSiteBytes, log: english.log });
+      found = await Dock.thcrapRepos.load({ fetchBytes: stream.fetchBytes, game, log: english.log });
+      await stream.finish();
+    } else if (Dock.thcrapRepos) found = await Dock.thcrapRepos.load({ fetchBytes: fetchSiteBytes, game, log: english.log });
     if (found && Object.keys(found.patches).length) {
       english.patches = found.patches;
       if (ENGLISH_IMAGES && Object.keys(found.images).length) english.images = found.images;
       else if (!ENGLISH_IMAGES) log('English pictures are off (?images=0).', 'english');
-      english.source = 'thcrap/repos';
+      english.source = STREAM ? 'Touhou Patch Center' : 'thcrap/repos';
       return english;
     }
     log('thcrap/repos/ is not on the site; using the older flat patch files.', 'english');
@@ -1637,7 +1644,9 @@
     }
     navigator.serviceWorker?.addEventListener('controllerchange', () => log('Service worker changed', 'page'));
 
-    log('Build 20261228i (Boxedwine 26R2, Wine 11 image)', 'env');
+    log('Build 20261228j (Boxedwine 26R2, Wine 11 image)', 'env');
+    if (STREAM) $('patch-credit').hidden = false;
+    else if (PAGE_PARAMS.has('patch')) log(ENGLISH ? `?patch=${PAGE_PARAMS.get('patch')} is not known in this build (known: stream); the English patch comes from this site.` : 'English is off (?english=0), so ?patch= does nothing.', 'english');
     if (PAGE_PARAMS.get('sound') && !SOUND) log(`?sound=${PAGE_PARAMS.get('sound')} is not known in this build (known: new, dll); the normal sound is used instead.`, 'env');
     if (D3D8WRAP_IGNORED) log(`?d3d8wrap=${D3D8WRAP_IGNORED} is not known in this build (known: merge, adaptive, drop, skip4, rprof, rhold, rprof2, rlog, rstats, rsplit, radapt, radapt0, rfuse, off); the default wrapper (${D3D8WRAP}) is used instead.`, 'env');
     log(`Browser: ${navigator.userAgent}`, 'env');

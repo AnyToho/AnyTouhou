@@ -17,12 +17,13 @@
   <script src="boxedwine-shell.js?v=20261209x" defer></script>
   <script src="archive.js?v=20261210d" defer></script>
   <script src="thcrap-bake.js?v=20261228c" defer></script>
-  <script src="thcrap-repos.js?v=20261211c" defer></script>
+  <script src="thcrap-repos.js?v=20261228j" defer></script>
+  <script>if (/[?&]patch=stream/.test(location.search)) document.write('<script src="thcrap-stream.js?v=20261228j" defer><\/script>');</script>
   <script src="games.js?v=20261216c" defer></script>
   <script src="storage.js?v=20261209x" defer></script>
   <script src="installer.js?v=20261227b" defer></script>
   <script>if (/[?&]sound=new/.test(location.search)) document.write('<script src="anytouhou-midi.js?v=20261228i"><\/script>');</script>
-  <script src="app.js?v=20261228i" defer></script>
+  <script src="app.js?v=20261228j" defer></script>
 </head>
 <body>
   <header>
@@ -182,6 +183,7 @@
 
   <footer>
     Unofficial fan project. No game files are included; use copies you own.
+    <span id="patch-credit" hidden><br>English translation by the <a href="https://www.thpatch.net/" target="_blank" rel="noopener">Touhou Patch Center</a> community, loaded from their servers. All credit for it goes to them.</span>
   </footer>
 
   <!-- Elements that boxedwine-shell.js (26R2) expects. They are not part of the UI.
