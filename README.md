@@ -31,10 +31,10 @@ clearing the site's data deletes them.
 ## To do
 
 **Steady 60 fps (Touhou 6 on the iPad 8th gen is at about 57 for now)**
-- [ ] Skip sounds that are only silence (Touhou 6 plays a silent sound the whole time, about a third of the sound work)
+- [x] Skip sounds that are only silence (Touhou 6 plays a silent sound the whole time, about a third of the sound work) (in the test version, `?sound=new`)
 - [ ] Hand each picture to the browser once instead of sometimes twice
 - [ ] Stop the page's own memory counter during play
-- [ ] Faster music and effects: do Wine's sound conversion in the engine itself, with the same sound
+- [x] Faster music and effects: do Wine's sound conversion in the engine itself, with the same sound (in the test version, `?sound=new`)
 - [ ] Try the newer drawing layer on the iPad (`?d3d8wrap=rfuse`) and make it the default if it's faster and looks the same
 - [ ] Jump between pieces of translated code faster (only an idea so far)
 - [ ] Rest between frames instead of using the whole processor (battery, heat, stutter)
@@ -42,7 +42,7 @@ clearing the site's data deletes them.
 **Freezes**
 - [ ] Shorter freezes when a stage loads (up to 3 seconds, mostly the game unpacking its files)
 - [ ] Freezes of up to a second while the browser prepares the graphics
-- [ ] Start the sound when Run is pressed, not at the first touch in the game (froze for 0.9 seconds once)
+- [x] Start the sound when Run is pressed, not at the first touch in the game (froze for 0.9 seconds once) (in the test version, `?sound=new`)
 
 **Memory**
 - [ ] Make the low-memory mode the default (`?lean=1`; works on the iPad, its new engine for Android and computers still needs a test on the S25 FE)
@@ -57,8 +57,8 @@ clearing the site's data deletes them.
 - [ ] Faster Wine start-up
 
 **Picture and sound**
-- [ ] 22,050 Hz sound by default (try it with `?audioFreq=22050`)
-- [ ] MIDI music (silent for now)
+- [x] Clearer sound: 44,100 Hz instead of 11,025 (in the test version, `?sound=new`)
+- [x] MIDI music (in the test version, `?sound=new`)
 - [ ] Default screen size that fits a windowed game (640x480 squashes the picture a little; 800x600 does not)
 - [ ] Find out why bullets jiggle by a pixel or two (the game itself or the emulator?)
 
