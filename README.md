@@ -2,21 +2,21 @@
 
 Hello! Thanks for looking into this project.
 
-AnyTouhou tries to run Touhou 6 and onward on the web, with no app to install. Technically it's a Windows
-emulator ([Boxedwine](https://github.com/danoon2/Boxedwine), which runs Wine in the browser), but I modified it
-to run Touhou games efficiently. I'm pretty proud of it, as I can run Touhou 6 on my iPad 8th gen, S25 FE etc.
+AnyTouhou tries to run Touhou 6 and onward (my goal is to the till 20) on the web, with no app to install. Technically it's a Windows
+emulator ([Boxedwine](https://github.com/danoon2/Boxedwine), a project that runs Wine in the browser), but i had to customize it
+to run Touhou games efficiently. I'm pretty proud of it, as I can run Touhou 6 on my stock iPad and on my android without requiring winlator or anything.
 
-It's supposed to be a universal emulator, but it's still in development. If you'd like to help me,
-[open an issue](https://github.com/AnyToho/AnyTouhou/issues)!
+It's supposed to be a universal emulator for touhou, but it's still in development. If you'd like to help me,
+[open an issue](https://github.com/AnyToho/AnyTouhou/issues)!!
 
 **Try it: https://anytoho.github.io/AnyTouhou/**
 
 ## How to play
 
-You need your own copy of the game. No game files are included here, and yours stay on your device.
+You need to supply your own touhou game (personally, a clean, original japanese file, since the website has built in thcrap (coming soon!))
 
-1. Open the site and wait for the base Wine image to download (about 100 MB, only the first time).
-2. Choose your game as a .zip or a folder, then press **Launch** to install it.
+1. Open the site and wait for the base Wine image to download (about 100 MB, then it sits in cache so no need to redownload).
+2. Choose your game as a .zip, then press **Launch** to install it.
 3. When the page reloads, press **Launch** again to play.
 
 Phones and tablets get touch controls automatically. Your scores and replays are saved in your browser, so
@@ -24,13 +24,13 @@ clearing the site's data deletes them.
 
 ## What works
 
-- Touhou 6 is the only game I've played on it so far. Later games are not tested yet.
+- Touhou 6 is the only game I've played on it personally. Later games are not tested yet (I need to ebat th06 personally)
 - Touhou 6 shows its dialogue and endings in English, using the
   [Touhou Patch Center](https://www.thpatch.net/)'s translation. All credit for it goes to their translators.
 
 ## To do
 
-**Steady 60 fps (Touhou 6 on the iPad 8th gen is at about 57 now)**
+**Steady 60 fps (Touhou 6 on the iPad 8th gen is at about 57 for now)**
 - [ ] Skip sounds that are only silence (Touhou 6 plays a silent sound the whole time, about a third of the sound work)
 - [ ] Hand each picture to the browser once instead of sometimes twice
 - [ ] Stop the page's own memory counter during play
