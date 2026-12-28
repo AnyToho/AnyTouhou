@@ -356,6 +356,41 @@
     return b;
   }
 
+  // The game draws a dialogue line at double size into a strip of 510 pixels; what is wider is cut off on the right.
+  // 18 English lines are wider in our font. Every dialogue box has two lines, so in such a box the line break is
+  // moved. Rule: every word and their order stay exactly as the translators wrote them; a box whose text cannot fit
+  // that way is left alone. The box and its black background stay as the game draws them.
+  // Widths: MS Gothic of our Wine image (Noto Sans CJK JP), height 30, bold, for the characters 0x20 to 0x7e, read
+  // with GetTextExtentPoint32 inside the emulator.
+  const LINE_PIXELS = 512; // letter widths; the last pixels of a letter are empty
+  const CHAR_PIXELS = [
+    6, 8, 11, 13, 13, 20, 15, 7, 8, 8, 11, 13, 7, 8, 7, 9, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 7, 7, 13, 13, 13, 11,
+    21, 14, 15, 14, 15, 13, 13, 15, 16, 7, 12, 15, 12, 18, 16, 17, 14, 17, 14, 14, 14, 16, 13, 19, 13, 12, 14, 8, 9, 8, 13, 13,
+    14, 13, 14, 12, 14, 13, 8, 13, 14, 7, 7, 13, 7, 20, 14, 14, 14, 14, 9, 11, 9, 14, 12, 18, 11, 12, 11, 8, 7, 8, 13,
+  ];
+  const linePixels = (text) => {
+    let sum = 0;
+    for (let i = 0; i < text.length; i++) sum += CHAR_PIXELS[text.charCodeAt(i) - 32] || 13;
+    return sum;
+  };
+  function fitLines(lines, stats) {
+    if (!Array.isArray(lines) || lines.length > 2 || lines.some((l) => typeof l !== 'string' || l[0] === '|')) return lines;
+    const texts = lines.map((l) => toGameText(l, newStats()));
+    if (texts.every((t) => linePixels(t) <= LINE_PIXELS)) return lines;
+    const words = texts.join(' ').split(' ').filter(Boolean);
+    let best = null;
+    for (let cut = 1; cut < words.length; cut++) {
+      const pair = [words.slice(0, cut).join(' '), words.slice(cut).join(' ')];
+      const widest = Math.max(linePixels(pair[0]), linePixels(pair[1]));
+      if (widest > LINE_PIXELS) continue;
+      const sentence = /[.?!]["')]*$/.test(pair[0]) ? 0 : 1; // a break after a sentence reads best, else equal halves
+      if (!best || sentence < best.sentence || (sentence === best.sentence && widest < best.widest)) best = { pair, widest, sentence };
+    }
+    if (best) { stats.linesFitted++; return best.pair; }
+    stats.linesTooWide++;
+    return lines;
+  }
+
   // ----------------------------------------------------------- msg (th06) --
   // Entry layout: u16 time, u8 type, u8 length, data[length].
   // Header: u32 entry_count, then entry_count u32 offsets, then the commands.
@@ -429,7 +464,7 @@
         let v = st.diffEntry[key];
         if (v !== undefined) used.add(st.entry + '/' + key);
         if (isObj(v)) v = v.lines;
-        st.diffLines = v;
+        st.diffLines = op.type ? v : fitLines(v, stats); // titles (h1) are short
       }
       if (Array.isArray(st.diffLines)) {
         const text = diffLineCur();
@@ -916,7 +951,7 @@
   function newStats() {
     return {
       entriesSeen: 0, entriesPatched: 0, linesReplaced: 0, linesAdded: 0,
-      linesDropped: 0, replacedChars: 0, keysTotal: 0, keysUnused: [],
+      linesDropped: 0, linesFitted: 0, linesTooWide: 0, replacedChars: 0, keysTotal: 0, keysUnused: [],
     };
   }
 
@@ -1010,7 +1045,7 @@
             newEntries.push({ name: e.name, size: res.length, extra: sumBytes(z), z, touched: true, expectCrc: crc32(res) });
             changed = true;
             report.patched.push({ archive: arcName, file: e.name, before: raw.length, after: res.length, stats });
-            say('patched ' + arcName + ':' + e.name + ' ' + raw.length + ' -> ' + res.length + ' bytes, ' + stats.linesReplaced + ' lines replaced, ' + stats.linesAdded + ' added, ' + stats.linesDropped + ' dropped, unused keys ' + stats.keysUnused.length + '/' + stats.keysTotal);
+            say('patched ' + arcName + ':' + e.name + ' ' + raw.length + ' -> ' + res.length + ' bytes, ' + stats.linesReplaced + ' lines replaced, ' + stats.linesAdded + ' added, ' + stats.linesDropped + ' dropped, ' + stats.linesFitted + ' boxes re-divided to fit' + (stats.linesTooWide ? ', ' + stats.linesTooWide + ' STILL TOO WIDE' : '') + ', unused keys ' + stats.keysUnused.length + '/' + stats.keysTotal);
             continue;
           } catch (err) {
             say('FAILED ' + arcName + ':' + e.name + ': ' + (err && err.message));
