@@ -30,31 +30,58 @@ clearing the site's data deletes them.
 
 ## To do
 
+**Steady 60 fps (Touhou 6 on the iPad 8th gen is at about 57 now)**
+- [ ] Skip sounds that are only silence (Touhou 6 plays a silent sound the whole time, about a third of the sound work)
+- [ ] Hand each picture to the browser once instead of sometimes twice
+- [ ] Stop the page's own memory counter during play
+- [ ] Faster music and effects: do Wine's sound conversion in the engine itself, with the same sound
+- [ ] Try the newer drawing layer on the iPad (`?d3d8wrap=rfuse`) and make it the default if it's faster and looks the same
+- [ ] Jump between pieces of translated code faster (only an idea so far)
+- [ ] Rest between frames instead of using the whole processor (battery, heat, stutter)
+
+**Freezes**
+- [ ] Shorter freezes when a stage loads (up to 3 seconds, mostly the game unpacking its files)
+- [ ] Freezes of up to a second while the browser prepares the graphics
+- [ ] Start the sound when Run is pressed, not at the first touch in the game (froze for 0.9 seconds once)
+
+**Memory**
+- [ ] Make the low-memory mode the default (`?lean=1`; works on the iPad, its new engine for Android and computers still needs a test on the S25 FE)
+
 **Saves and start-up**
 - [ ] Button to back up and restore scores and replays
+- [ ] Ask the browser to keep the saves, and allow adding the site to the home screen
 - [ ] Keep the engine's code cache on the device instead of loading it on every launch
+- [ ] A code cache that also fits games after Touhou 6
 - [ ] Ask only for translation files that exist, and load them together
 - [ ] Start without an internet connection
 - [ ] Faster Wine start-up
 
 **Picture and sound**
-- [ ] Default screen size that fits a windowed game (640x480 squashes the picture a little; 800x600 does not)
 - [ ] 22,050 Hz sound by default (try it with `?audioFreq=22050`)
 - [ ] MIDI music (silent for now)
+- [ ] Default screen size that fits a windowed game (640x480 squashes the picture a little; 800x600 does not)
+- [ ] Find out why bullets jiggle by a pixel or two (the game itself or the emulator?)
 
-**Speed and memory**
-- [ ] Steady 60 fps in heavy scenes on the iPad 8th gen
-- [ ] Find and remove the short freezes during play
-- [ ] Make the low-memory mode the default once it is tested on the iPad (`?lean=1`)
-- [ ] Rest between frames instead of using the whole processor (battery, heat, stutter)
+**English patch**
+- [ ] Spell card names, stage titles, boss names and music titles in Touhou 6
+- [ ] Menu pictures, only once there is written permission for them
+- [ ] One Touhou 6 line still loses its question mark, because the text box is too narrow
+- [ ] English patch for games after Touhou 6
+- [ ] Don't load Touhou 6's translation for programs the site doesn't recognise
 
 **More games and devices**
 - [ ] Test Touhou 7 and later with real copies (only Touhou 6 has been played so far)
-- [ ] English patch for games after Touhou 6
+- [ ] When a .zip also holds mods and patches, let the player pick the original game
 - [ ] Add the spin-off games to the game list
 - [ ] Gamepad support
 - [ ] Pause when the tab is hidden
 - [ ] Test Firefox, iPhone and Safari on Mac
+
+**Project**
+- [ ] Clear up the open questions in the [notices](THIRD_PARTY_NOTICES.md) (translated scripts and pictures)
+- [ ] Keep copies of the source code of Wine, BusyBox and glibc
+- [ ] Offer useful fixes to Boxedwine
+- [ ] Show a message when `?engine=` in the address is misspelled
 
 ## License
 
