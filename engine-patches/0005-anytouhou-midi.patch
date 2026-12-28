@@ -1,0 +1,38 @@
+diff --git a/platform/sdl/knativeaudio.cpp b/platform/sdl/knativeaudio.cpp
+index e289ad42..f6343a3f 100644
+--- a/platform/sdl/knativeaudio.cpp
++++ b/platform/sdl/knativeaudio.cpp
+@@ -25,6 +25,16 @@
+ 
+ #define E_FAIL 0x80004005
+ 
++#ifdef __EMSCRIPTEN__
++#include <emscripten.h>
++// AnyTouhou, 2026-12-28: complete MIDI messages go to the page's synthesizer (anytouhou-midi.js), if it has one.
++static void sendMidiToPage(const U8* message, U32 len) {
++	MAIN_THREAD_EM_ASM({
++		if (Module['anytouhouMidi']) Module['anytouhouMidi'](HEAPU8.slice($0 >>> 0, ($0 >>> 0) + $1));
++	}, message, len);
++}
++#endif
++
+ std::vector< std::shared_ptr<KNativeAudio> > KNativeAudio::availableAudio;
+ bool KNativeAudioSDL::load() {
+ 	// if (CoreAudio_MIDIInit() != DRV_SUCCESS)
+@@ -41,10 +51,16 @@ U32 KNativeAudioSDL::midiOutClose(U32 wDevID) {
+ }
+ 
+ U32 KNativeAudioSDL::midiOutData(U32 wDevID, U8* buffer, U32 len) {
++#ifdef __EMSCRIPTEN__
++	sendMidiToPage(buffer, len);
++#endif
+ 	return 0;
+ }
+ 
+ U32 KNativeAudioSDL::midiOutLongData(U32 wDevID, U8* buffer, U32 len) {
++#ifdef __EMSCRIPTEN__
++	sendMidiToPage(buffer, len);
++#endif
+ 	return 0;
+ }
+ 

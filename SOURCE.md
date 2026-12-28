@@ -22,10 +22,11 @@ source is, as the GPL requires.
 - **Build recipes:** https://github.com/AnyToho/AnyTouhou_Engine. Branch `main` has the plain build
   workflows. Branch `variants` has the workflow that applies patch 0001 and builds the three
   patched engines (outputs on branch `variants-out`); branch `lean-engine` builds the two lean engines (patches 0001
-  and 0002) and branch `track-engine` the tracker engine (patches 0001 to 0003). The earlier unpatched builds came from the
+  and 0002) and branch `track-engine` the tracker engine (patches 0001 to 0003), branch `sound-engine` the two
+  sound engines (patches 0001, 0002, 0004 and 0005) and branch `dsound-build` Wine's changed `dsound.dll.so`. The earlier unpatched builds came from the
   same workflow files, run in the repository Eywkzuum/AnyTouhou-Engine.
 - **Our changes to Boxedwine:** `engine-patches/` in this repository. It lists each change, its
-  date and the files it affects: three C++ patches applied before building, two scripts applied to
+  date and the files it affects: five C++ patches applied before building, two scripts applied to
   the built `.js` glue files, and one script that rewrites the stored translated code.
 - **`boxedwine-shell.js`** is unchanged from the upstream commit.
 
@@ -37,6 +38,7 @@ source is, as the GPL requires.
 | `boxedwine-jit-legacy-notail-lean.*` | upstream commit + `engine-patches/0001-...patch` and `0002-...patch`, built by `engine-patches/lean-engine-build.yml`; the `.js` also has `share_groups.py` and `share_instances.py` applied. Used only with `?lean=1`, added 2026-12-25 |
 | `boxedwine-jit-lean.*` | the same source, patches and scripts as `boxedwine-jit-legacy-notail-lean.*`, built with tail calls and the newer exception format (job `engine-jit` in `engine-patches/lean-engine-build.yml`). Used with `?lean=1` on Android and computers, added 2026-12-27 |
 | `boxedwine-jit-legacy-notail-track.*` | the same source, patches and scripts as `boxedwine-jit-legacy-notail-lean.*`, plus `engine-patches/0003-anytouhou-tracker.patch`, compiled with `-DANYTOUHOU_TRACK` by `engine-patches/track-engine-build.yml` (branch `track-engine` of AnyToho/AnyTouhou_Engine). Measuring points for the full tracker; used only with `?track=1` or `?track=times`, added 2026-12-28 |
+| `boxedwine-jit-legacy-notail-snd.*`, `boxedwine-jit-snd.*` | the same source, patches and scripts as the two lean engines above, plus `engine-patches/0004-anytouhou-sound.patch` (native sound mixing, 44,100 Hz) and `0005-anytouhou-midi.patch` (MIDI messages go to the page), built by `engine-patches/sound-engine-build.yml` (branch `sound-engine` of AnyToho/AnyTouhou_Engine). Used only with `?sound=new`, added 2026-12-28 |
 | `wasm-jit-grouped-jitLegacyNoTailLean.zip` | the blocks of `wasm-jit-modules-jitLegacyNoTail.zip`, rewritten by `engine-patches/compact_jit_cache.mjs` and grouped by Boxedwine's own cache pipeline; checked with `engine-patches/test_compact_jit_cache.mjs`. Used only with `?lean=1`, added 2026-12-25 |
 | `boxedwine-jit-legacy-notail-o3.*`, `-prof.*` | test builds of the single-thread JIT with other build flags (no C++ patch); the `.js` files have `share_groups.py` applied |
 
@@ -50,6 +52,15 @@ source is described below and above.
 
 - **`reg-sound.zip`** holds three small text files: the nearly empty registry that Wine writes by itself in the base
   image, plus the entry for Wine's sound device class. It is configuration, not a program.
+- **`dsound-fix.zip`** holds one file, Wine's sound library `dsound.dll.so` with our changes (LGPL-2.1-or-later). Source: Wine
+  11.0 at commit `db11d0fe6a169c457e23d007e20404643d067aa8` (https://github.com/wine-mirror/wine), Boxedwine's patches
+  `wine11_dsound_sse_resampler.patch` and `wine11_dsound_primary_owner.patch` (in `source-mirror/`), and our
+  `dsound-fix/0001-dsound-silence-and-native-mixing.patch`. `dsound-fix/dsound-build.yml` has every build step. Built without
+  our patch, the same steps give the image's own `dsound.dll.so` except for the builder's folder name in three texts.
+  `dsound-fix/test/` compares the changed mixer with the original one. Used only with `?sound=new` or `?sound=dll`, added 2026-12-28.
+- **`anytouhou-midi.wasm`** is built by `midi/build.sh` from `midi/anytouhou-midi.c` (ours) and `midi/tsf.h` (TinySoundFont,
+  unchanged). **`TimGM6mb.sf2`** is the unchanged instrument file of the Debian/Ubuntu package `timgm6mb-soundfont`; a SoundFont
+  is its own editable form, so there is no other source. Used only with `?sound=new`, added 2026-12-28.
 - **`d3d8wrap/`** is the source of the proxy Direct3D 8 library (see its README).
   **`d3d8adaptive/`** (with `build-b/` and `build-d/`) and **`d3d8breaks/`** hold the source of the add-on libraries, with build scripts.
 - **Everything else** (the page, installer, archive reader, thcrap code) is plain source and needs no build.

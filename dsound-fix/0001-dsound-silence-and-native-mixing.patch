@@ -1,0 +1,324 @@
+Subject: dsound: skip silent sounds and let AnyTouhou's engine mix. Base: Wine 11.0 (db11d0fe6a169c457e23d007e20404643d067aa8) plus Boxedwine's wine11_dsound_sse_resampler.patch and wine11_dsound_primary_owner.patch.
+License: LGPL-2.1-or-later, like Wine. Changes copyright (c) 2026 ToFo (GitHub: AnyToho), 2026-12-28.
+
+diff --git a/dlls/dsound/mixer.c b/dlls/dsound/mixer.c
+index 20dd0d3..9ba4d75 100644
+--- a/dlls/dsound/mixer.c
++++ b/dlls/dsound/mixer.c
+@@ -514,6 +514,38 @@ static void resample(DWORD freq_adjust_num, DWORD freq_adjust_den, DWORD freq_ac
+     }
+ }
+ 
++/* AnyTouhou: keep the additions small, so that this file needs no more memory pages than the original and the libraries
++ * loaded after it stay at the same addresses (the stored JIT code is found by address). */
++#ifdef __GNUC__
++#define SMALL_CODE __attribute__((noinline,optimize("Os")))
++#else
++#define SMALL_CODE
++#endif
++
++/* The same as get_current_sample() for a row of 16-bit samples. */
++static SMALL_CODE void read_samples16(float *out, const BYTE *buffer, DWORD buflen, BOOL looping, DWORD pos,
++        UINT istride, UINT channel, UINT count)
++{
++    while (count) {
++        const BYTE *src;
++        UINT n;
++
++        if (pos >= buflen) {
++            if (!looping) {
++                memset(out, 0, count * sizeof(*out));
++                return;
++            }
++            pos %= buflen;
++        }
++        n = min(count, (buflen - pos + istride - 1) / istride);
++        count -= n;
++        src = buffer + pos + 2 * channel;
++        pos += n * istride;
++        for (; n; n--, src += istride)
++            *out++ = *(const SHORT *)src / (float)0x8000;
++    }
++}
++
+ static UINT cp_fields_resample(IDirectSoundBufferImpl *dsb, UINT count, DWORD *freqAccNum)
+ {
+     UINT i, channel;
+@@ -565,6 +597,15 @@ static UINT cp_fields_resample(IDirectSoundBufferImpl *dsb, UINT count, DWORD *f
+      */
+     itmp = intermediate;
+     for (channel = 0; channel < channels; channel++) {
++        if (dsb->get == getbpp[1]) {
++            read_samples16(itmp, dsb->committedbuff, dsb->writelead, FALSE, dsb->committed_mixpos,
++                    istride, channel, committed_samples);
++            read_samples16(itmp + committed_samples, dsb->buffer->memory, dsb->buflen,
++                    dsb->playflags & DSBPLAY_LOOPING, dsb->sec_mixpos + committed_samples * istride,
++                    istride, channel, required_input - committed_samples);
++            itmp += required_input;
++            continue;
++        }
+         for (i = 0; i < committed_samples; i++)
+             *(itmp++) = get_current_sample(dsb, dsb->committedbuff,
+                 dsb->writelead, dsb->committed_mixpos + i * istride, channel);
+@@ -578,6 +619,21 @@ static UINT cp_fields_resample(IDirectSoundBufferImpl *dsb, UINT count, DWORD *f
+                 required_input, count, intermediate + channel * required_input,
+                 output + channel * (FIR_WIDTH - 1 + count));
+ 
++    if (dsb->put == putieee32 || (dsb->put == put_mono2stereo && dsb->put_aux == putieee32)) {
++        UINT ochannels = dsb->device->pwfx->nChannels;
++
++        for (channel = 0; channel < channels; channel++) {
++            const float *src = output + channel * (FIR_WIDTH - 1 + count);
++            float *dst = dsb->device->tmp_buffer + channel;
++
++            if (dsb->put == putieee32)
++                for (i = 0; i < count; ++i, dst += ochannels) dst[0] = src[i];
++            else
++                for (i = 0; i < count; ++i, dst += ochannels) dst[0] = dst[1] = src[i];
++        }
++        return max_ipos;
++    }
++
+     for(i = 0; i < count; ++i)
+         for (channel = 0; channel < channels; channel++)
+             dsb->put(dsb, i * ostride, channel, output[channel * (FIR_WIDTH - 1 + count) + i]);
+@@ -613,14 +669,9 @@ static UINT cp_fields_noresample(IDirectSoundBufferImpl *dsb, UINT count)
+     return count;
+ }
+ 
+-static void cp_fields(IDirectSoundBufferImpl *dsb, UINT count, DWORD *freqAccNum)
++static void advance_position(IDirectSoundBufferImpl *dsb, DWORD adv)
+ {
+-    DWORD ipos, adv;
+-
+-    if (dsb->freqAdjustNum == dsb->freqAdjustDen)
+-        adv = cp_fields_noresample(dsb, count); /* *freqAccNum is unmodified */
+-    else
+-        adv = cp_fields_resample(dsb, count, freqAccNum);
++    DWORD ipos;
+ 
+     ipos = dsb->sec_mixpos + adv * dsb->pwfx->nBlockAlign;
+     if (ipos >= dsb->buflen) {
+@@ -641,6 +692,188 @@ static void cp_fields(IDirectSoundBufferImpl *dsb, UINT count, DWORD *freqAccNum
+     }
+ }
+ 
++static void cp_fields(IDirectSoundBufferImpl *dsb, UINT count, DWORD *freqAccNum)
++{
++    DWORD adv;
++
++    if (dsb->freqAdjustNum == dsb->freqAdjustDen)
++        adv = cp_fields_noresample(dsb, count); /* *freqAccNum is unmodified */
++    else
++        adv = cp_fields_resample(dsb, count, freqAccNum);
++
++    advance_position(dsb, adv);
++}
++
++/* AnyTouhou changes, 2026-12-28, Copyright (c) 2026 ToFo (GitHub: AnyToho), LGPL-2.1-or-later like this file:
++ * - a sound that is silent for the whole part to be mixed is not resampled: adding zeros changes nothing;
++ * - the engine (Boxedwine with AnyTouhou's patch 0004) mixes the common formats with the same arithmetic in native
++ *   code. Without that engine the code above does the work, with the same result. */
++
++static SMALL_CODE BOOL bytes_are(const BYTE *data, DWORD len, BYTE value)
++{
++    DWORD pattern = value * 0x01010101u;
++
++    while (len && ((ULONG_PTR)data & 3)) {
++        if (*data++ != value) return FALSE;
++        len--;
++    }
++    for (; len >= 4; len -= 4, data += 4)
++        if (*(const DWORD *)data != pattern) return FALSE;
++    while (len--)
++        if (*data++ != value) return FALSE;
++    return TRUE;
++}
++
++/* TRUE if every frame that get_current_sample() would return for this part is silence. */
++static SMALL_CODE BOOL part_is_silent(const IDirectSoundBufferImpl *dsb, UINT committed_samples, UINT required_input)
++{
++    UINT istride = dsb->pwfx->nBlockAlign;
++    BYTE silence = dsb->pwfx->wBitsPerSample == 8 ? 0x80 : 0;
++    DWORD pos, len, part;
++
++    if (committed_samples && !bytes_are((BYTE *)dsb->committedbuff + dsb->committed_mixpos,
++            committed_samples * istride, silence))
++        return FALSE;
++
++    pos = dsb->sec_mixpos + committed_samples * istride;
++    len = (required_input - committed_samples) * istride;
++    if (dsb->playflags & DSBPLAY_LOOPING) {
++        pos %= dsb->buflen;
++        len = min(len, dsb->buflen);
++    } else {
++        if (pos >= dsb->buflen) return TRUE;
++        len = min(len, dsb->buflen - pos);
++    }
++    part = min(len, dsb->buflen - pos);
++    return bytes_are(dsb->buffer->memory + pos, part, silence)
++            && bytes_are(dsb->buffer->memory, len - part, silence);
++}
++
++#define ANYTOUHOU_CPUID     0x41545330  /* "ATS0": the engine answers with ANYTOUHOU_VERSION, all others with 0 */
++#define ANYTOUHOU_VERSION   0x41540001
++#define ANYTOUHOU_MIX       0x41545331
++#define ANYTOUHOU_NORM16    0x41545332
++
++/* Everything the engine needs to mix one part of one sound. 32-bit fields only; keep in sync with anytouhousound.cpp. */
++struct anytouhou_mix
++{
++    DWORD size;
++    DWORD memory, buflen, sec_mixpos, looping;
++    DWORD committed, writelead, committed_mixpos, committed_samples;
++    DWORD bits, is_float, istride, in_channels, out_channels;
++    DWORD count, required_input;
++    DWORD freq_num, freq_den, freq_acc;
++    float firgain;
++    DWORD fir, fir_count;
++    DWORD mix_buffer;
++    DWORD use_vols;
++    float vols[2];
++};
++
++#if defined(__i386__) && defined(__GNUC__)
++static SMALL_CODE BOOL engine_can_mix(void)
++{
++    static int state; /* 0 not asked yet, 1 yes, 2 no */
++
++    if (!state) {
++        DWORD a = ANYTOUHOU_CPUID;
++        __asm__ __volatile__( "pushl %%ebx\n\tcpuid\n\tpopl %%ebx" : "+a" (a) : : "ecx", "edx", "cc" );
++        state = a == ANYTOUHOU_VERSION ? 1 : 2;
++    }
++    return state == 1;
++}
++
++/* A call to the engine: the number of the function follows the instruction. */
++#define engine_call(function, a, d, c) ({ \
++    DWORD ret_ = (DWORD)(a); \
++    __asm__ __volatile__( "int $0x99\n\t.long %c1" \
++                          : "+a" (ret_) : "i" (function), "d" (d), "c" (c) : "memory", "cc" ); \
++    ret_; })
++#else
++static BOOL engine_can_mix(void) { return FALSE; }
++#define engine_call(function, a, d, c) 0
++#endif
++
++/* Returns the volumes DSOUND_MixerVol() uses, or FALSE if it would leave the samples alone. */
++static SMALL_CODE BOOL get_vols(const IDirectSoundBufferImpl *dsb, float *vols, UINT channels)
++{
++    UINT i;
++
++    if ((!(dsb->dsbd.dwFlags & DSBCAPS_CTRLPAN) || (dsb->volpan.lPan == 0)) &&
++        (!(dsb->dsbd.dwFlags & DSBCAPS_CTRLVOLUME) || (dsb->volpan.lVolume == 0)) &&
++         !(dsb->dsbd.dwFlags & DSBCAPS_CTRL3D))
++        return FALSE;
++    for (i = 0; i < channels; ++i)
++        vols[i] = dsb->volpan.dwTotalAmpFactor[i] / ((float)0xFFFF);
++    return TRUE;
++}
++
++/* Does the whole work for one part of a sound if there is a shorter way with the same result. */
++static SMALL_CODE BOOL mix_shortcut(IDirectSoundBufferImpl *dsb, float *mix_buffer, UINT count)
++{
++    BOOL resampling = dsb->freqAdjustNum != dsb->freqAdjustDen;
++    UINT ochannels = dsb->device->pwfx->nChannels, istride = dsb->pwfx->nBlockAlign;
++    UINT committed_samples = 0, required_input = count, adv = count;
++    LONG64 acc_start = dsb->freqAccNum, acc_end = acc_start;
++
++    /* An effect such as an echo can still sound when its input is silent. */
++    if (!count || dsb->num_filters || !secondarybuffer_is_audible(dsb))
++        return FALSE;
++
++    if (resampling) {
++        /* The same numbers as in cp_fields_resample(). */
++        acc_end = acc_start + count * dsb->freqAdjustNum;
++        adv = acc_end / dsb->freqAdjustDen;
++        required_input = max((acc_start + (count - 1) * dsb->freqAdjustNum) / dsb->freqAdjustDen + FIR_WIDTH,
++                (acc_start + (count - 1 + FIR_WIDTH) * dsb->freqAdjustNum) / dsb->freqAdjustDen);
++    }
++    if (dsb->use_committed) {
++        committed_samples = (dsb->writelead - dsb->committed_mixpos) / istride;
++        committed_samples = min(committed_samples, required_input);
++    }
++
++    if (!part_is_silent(dsb, committed_samples, required_input)) {
++        struct anytouhou_mix args;
++
++        if (!engine_can_mix() || ochannels > 2 || dsb->get != dsb->get_aux || dsb->put_aux != putieee32
++                || !(dsb->put == putieee32 || (dsb->put == put_mono2stereo && ochannels == 2)))
++            return FALSE;
++
++        args.size = sizeof(args);
++        args.memory = (DWORD)(DWORD_PTR)dsb->buffer->memory;
++        args.buflen = dsb->buflen;
++        args.sec_mixpos = dsb->sec_mixpos;
++        args.looping = !!(dsb->playflags & DSBPLAY_LOOPING);
++        args.committed = (DWORD)(DWORD_PTR)dsb->committedbuff;
++        args.writelead = dsb->writelead;
++        args.committed_mixpos = dsb->committed_mixpos;
++        args.committed_samples = committed_samples;
++        args.bits = dsb->pwfx->wBitsPerSample;
++        args.is_float = dsb->get == getbpp[4];
++        args.istride = istride;
++        args.in_channels = dsb->mix_channels;
++        args.out_channels = ochannels;
++        args.count = count;
++        args.required_input = required_input;
++        args.freq_num = dsb->freqAdjustNum;
++        args.freq_den = dsb->freqAdjustDen;
++        args.freq_acc = dsb->freqAccNum;
++        args.firgain = dsb->firgain;
++        args.fir = (DWORD)(DWORD_PTR)fir;
++        args.fir_count = ARRAY_SIZE(fir);
++        args.mix_buffer = (DWORD)(DWORD_PTR)mix_buffer;
++        args.vols[0] = args.vols[1] = 1.0f;
++        args.use_vols = get_vols(dsb, args.vols, ochannels);
++        if (engine_call(ANYTOUHOU_MIX, &args, NULL, 0) != 1)
++            return FALSE;
++    }
++
++    if (resampling)
++        dsb->freqAccNum = acc_end % dsb->freqAdjustDen;
++    advance_position(dsb, adv);
++    return TRUE;
++}
++
+ /**
+  * Calculate the distance between two buffer offsets, taking wraparound
+  * into account.
+@@ -751,14 +984,16 @@ static DWORD DSOUND_MixInBuffer(IDirectSoundBufferImpl *dsb, float *mix_buffer,
+ 
+ 	/* Resample buffer to temporary buffer specifically allocated for this purpose, if needed */
+ 	oldpos = dsb->sec_mixpos;
+-	DSOUND_MixToTemporary(dsb, frames);
+-	ibuf = dsb->device->tmp_buffer;
++	if (!mix_shortcut(dsb, mix_buffer, frames)) {
++		DSOUND_MixToTemporary(dsb, frames);
++		ibuf = dsb->device->tmp_buffer;
+ 
+-	if (secondarybuffer_is_audible(dsb)) {
+-		/* Apply volume if needed */
+-		DSOUND_MixerVol(dsb, frames);
++		if (secondarybuffer_is_audible(dsb)) {
++			/* Apply volume if needed */
++			DSOUND_MixerVol(dsb, frames);
+ 
+-		mixieee32(ibuf, mix_buffer, frames * dsb->device->pwfx->nChannels);
++			mixieee32(ibuf, mix_buffer, frames * dsb->device->pwfx->nChannels);
++		}
+ 	}
+ 
+ 	/* check for notification positions */
+@@ -951,7 +1186,9 @@ static void DSOUND_PerformMix(DirectSoundDevice *device)
+ 			/* do the mixing */
+ 			DSOUND_MixToPrimary(device, (float*)device->buffer, frames, &all_stopped);
+ 
+-			device->normfunction(device->buffer, buffer, frames * device->pwfx->nChannels);
++			if (device->normfunction != normfunctions[1] || !engine_can_mix()
++					|| engine_call(ANYTOUHOU_NORM16, device->buffer, buffer, frames * device->pwfx->nChannels) != 1)
++				device->normfunction(device->buffer, buffer, frames * device->pwfx->nChannels);
+ 		}
+ 
+ 		hr = IAudioRenderClient_ReleaseBuffer(device->render, frames, 0);

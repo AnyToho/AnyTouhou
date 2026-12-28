@@ -26,6 +26,8 @@ relicensed under the GPL.
   `wine11-webgl-filesystems-v48-rgb565-transfers-20261124`, patch manifest
   `tools/testing/wine/webgl-test-divergences-v58.json`). Those changes to Wine are Boxedwine's.
 - License: GNU Lesser General Public License, version 2.1 or later.
+- `dsound-fix.zip` holds Wine's `dsound.dll.so` **changed by AnyTouhou** (2026-12-28): silent sounds are not converted, and
+  the engine can do the mixing. Same license, LGPL-2.1-or-later. The changes are in `dsound-fix/`, the build in `SOURCE.md`.
 - `wasm-jit-*.zip` hold a machine translation of code from the base image, mainly Wine, made by Boxedwine's engine;
   `reg-sound.zip` holds Wine registry text. No code of the game program is in them. See `SOURCE.md`.
 - Image file: `TinyCore15Wine11.0-web-ja.zip`, hosted at
@@ -55,6 +57,18 @@ relicensed under the GPL.
 
 ## Emscripten filesystem code
 - File: `fsfs.js`. Copyright 2022 The Emscripten Authors. MIT License (see the file header).
+
+## TinySoundFont (MIDI synthesizer)
+- Files: `midi/tsf.h` (unchanged, commit `a3621a19c6504885cd9583e6e26c35bc954fc8ec`), compiled into `anytouhou-midi.wasm`.
+- Copyright (C) 2017-2025 Bernhard Schelling, based on SFZero, copyright (C) 2012 Steve Folta.
+  https://github.com/schellingb/TinySoundFont. MIT License; the full text is at the top of `midi/tsf.h`.
+
+## TimGM6mb (MIDI instruments)
+- File: `TimGM6mb.sf2`, unchanged. Copyright 2004 Tim Brechbill, 2010 David Bolton.
+- License: GNU General Public License, version 2 (text in `LICENSE`). Tim Brechbill's statement, as quoted in Debian's
+  copyright file: he made some of the samples himself, all others are public domain or under the GPL.
+- Taken from the Ubuntu package `timgm6mb-soundfont`; origin https://github.com/musescore/musescore-old
+  (commit `90c33ef9d87b3f5ff92efd3b07d89eb455fb1fef`).
 
 ## coi-serviceworker
 - File: `coi-serviceworker.js`, https://github.com/gzuidhof/coi-serviceworker, MIT License.

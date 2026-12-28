@@ -1,0 +1,52 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 ToFo (GitHub: AnyToho)
+# Builds the dsound.dll.so that uses AnyTouhou's sound helper from Wine 11.0 the way Boxedwine builds its Wine.
+name: dsound
+concurrency: {group: dsound, cancel-in-progress: true}
+on:
+  push:
+    branches: [dsound-build]
+permissions:
+  contents: write
+env:
+  BOXEDWINE_REF: 0fa70a84992fb5bf638f05eaf889e0b465282d90
+  WINE_REF: db11d0fe6a169c457e23d007e20404643d067aa8
+  SOURCE_DATE_EPOCH: "1768319767"
+jobs:
+  dsound:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with: {path: anytouhou}
+      - uses: actions/checkout@v4
+        with: {repository: danoon2/Boxedwine, ref: "${{ env.BOXEDWINE_REF }}", path: bw, fetch-depth: 1}
+      - uses: actions/checkout@v4
+        with: {repository: wine-mirror/wine, ref: "${{ env.WINE_REF }}", path: wine, fetch-depth: 1}
+      - run: sudo apt-get update -q && sudo apt-get install -y -q gcc-multilib g++-multilib flex bison gettext >/dev/null; gcc --version | head -1
+      - run: |
+          mkdir -p out; P=$PWD/bw/tools/buildWine/patches
+          cd wine; git apply $P/wine11_dsound_sse_resampler.patch $P/wine11_dsound_primary_owner.patch
+          python3 - > /tmp/env.sh <<'EOF'
+          import json,shlex
+          b=json.load(open('../bw/tools/buildWine/wine_builds.json'))['build']
+          for k,v in (('CC','cc'),('CXX','cxx'),('CFLAGS','cflags'),('LD','ld'),('TARGETFLAGS','targetflags'),('LDFLAGS','ldflags')): print('export %s=%s'%(k,shlex.quote(b[v])))
+          EOF
+          cat /tmp/env.sh; . /tmp/env.sh
+          ./configure --without-mingw --without-x --without-freetype --without-opengl --without-vulkan --without-gnutls --without-gstreamer --without-sdl --without-oss --without-alsa --without-pulse --without-dbus --without-cups --without-capi --without-opencl --without-sane --without-gphoto --without-krb5 --without-gssapi --without-gettextpo --without-v4l2 --without-udev --without-usb --without-wayland --without-pcap --without-pcsclite --without-fontconfig --without-unwind --without-netapi --without-inotify --without-ffmpeg --without-piper --prefix=/opt/wine --disable-tests > /tmp/conf.log 2>&1 || { tail -30 /tmp/conf.log; exit 1; }
+          make -j4 dlls/dsound/dsound.dll.so > /tmp/make.log 2>&1 || { grep -n "rror\|No rule" /tmp/make.log | head; tail -20 /tmp/make.log; exit 1; }
+          cp dlls/dsound/dsound.dll.so ../out/dsound-base.dll.so
+          git apply --whitespace=nowarn ../anytouhou/patches-wine/0001-dsound-silence-and-native-mixing.patch
+          # mixer.c without unwind tables, which i386 Wine does not use: with them the file would need one memory page more than the original
+          make dlls/dsound/mixer.o CFLAGS="$CFLAGS -fno-asynchronous-unwind-tables" > /tmp/mm.log 2>&1; make -j4 dlls/dsound/dsound.dll.so 2>&1 | tee /tmp/make2.log | grep -i "warn\|error" || true
+          cp dlls/dsound/dsound.dll.so ../out/dsound.dll.so; cd ../out; readelf -lW dsound-base.dll.so dsound.dll.so > layout.txt; nm -D dsound.dll.so >> layout.txt; sha256sum *.so; ls -l
+      - name: Compare with the file in the Wine image the site uses
+        run: |
+          curl -sSL --retry 3 -o /tmp/base.zip https://huggingface.co/datasets/AnyToho/boxedwine-base/resolve/main/TinyCore15Wine11.0-web-ja.zip
+          (unzip -l /tmp/base.zip | grep -i "dsound\|wineoss\|gm.dls\|\.sf2\|midi\|webgl"; mkdir /tmp/i; unzip -q -o -j /tmp/base.zip 'opt/wine/lib/wine/i386-unix/dsound.dll.so' -d /tmp/i; ls -l /tmp/i; strings -n 6 /tmp/i/dsound.dll.so | sort > /tmp/a1; strings -n 6 out/dsound-base.dll.so | sort > /tmp/a2; diff /tmp/a1 /tmp/a2 | grep -E "dsound|/|[A-Za-z]{6}" | head -30; cmp -l /tmp/i/dsound.dll.so out/dsound-base.dll.so | wc -l; for s in .text .rodata .data; do for f in /tmp/i/dsound.dll.so out/dsound-base.dll.so; do objcopy -O binary -j $s $f /tmp/sec; sha256sum /tmp/sec; done; done; for f in /tmp/i/*; do file $f; readelf -lW $f; readelf -p .comment $f; done) > out/image.txt 2>&1 || true
+      - if: always()
+        run: |
+          cp /tmp/make2.log /tmp/mm.log /tmp/make.log /tmp/conf.log out/ 2>/dev/null || true
+          mkdir pub && cd pub && git init -q && git config user.name bot && git config user.email noreply@github.com
+          cp -R ../out/. . ; date > stamp.txt; git checkout -q -b snd-out-dsound; git add -A; git commit -qm "dsound ${{ github.sha }}"
+          git push -f "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" snd-out-dsound

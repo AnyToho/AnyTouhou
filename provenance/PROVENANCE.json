@@ -5,7 +5,7 @@
  "components": [
   {
    "name": "AnyTouhou own code",
-   "path": "app.js archive.js games.js installer.js storage.js anytouhou-perfprobe.js anytouhou-tracker.js thcrap-bake.js thcrap-repos.js styles.css index.html probe.html d3d8wrap/ d3d8adaptive/ d3d8breaks/ engine-patches/",
+   "path": "app.js archive.js games.js installer.js storage.js anytouhou-perfprobe.js anytouhou-tracker.js anytouhou-midi.js thcrap-bake.js thcrap-repos.js styles.css index.html probe.html d3d8wrap/ d3d8adaptive/ d3d8breaks/ engine-patches/ midi/anytouhou-midi.c dsound-fix/test/",
    "license": "GPL-2.0-or-later",
    "copyright": "Copyright (c) 2026 ToFo (GitHub: AnyToho)",
    "verification": "own work"
@@ -27,7 +27,7 @@
     "boxedwine*.js",
     "boxedwine-*.wasm"
    ],
-   "upstream": "https://github.com/danoon2/Boxedwine; changes in https://github.com/AnyToho/AnyTouhou_Engine (branches variants, lean-engine, track-engine), shown in engine-patches/",
+   "upstream": "https://github.com/danoon2/Boxedwine; changes in https://github.com/AnyToho/AnyTouhou_Engine (branches variants, lean-engine, track-engine, sound-engine), shown in engine-patches/",
    "license": "GPL-2.0-or-later",
    "verification": "mapped to build sources by SHA-256 in an earlier check; exact engine commit not recorded here; see repo-binaries.sha256",
    "groups": {
@@ -36,7 +36,8 @@
     "boxedwine-jit, boxedwine-jit-legacy, boxedwine-jit-legacy-notail": "variants-out builds with engine-patches/0001",
     "boxedwine-jit-legacy-notail-o3, -prof": "test builds",
     "boxedwine-jit-legacy-notail-lean, boxedwine-jit-lean": "engine-patches/0001 and 0002, share_groups.py, share_instances.py",
-    "boxedwine-jit-legacy-notail-track": "engine-patches/0001, 0002 and 0003, share_groups.py, share_instances.py"
+    "boxedwine-jit-legacy-notail-track": "engine-patches/0001, 0002 and 0003, share_groups.py, share_instances.py",
+    "boxedwine-jit-legacy-notail-snd, boxedwine-jit-snd": "engine-patches/0001, 0002, 0004 and 0005, share_groups.py, share_instances.py"
    }
   },
   {
@@ -72,6 +73,37 @@
    "license": "LGPL-2.1-or-later",
    "boxedwine_patches": "tools/buildWine/patches/ (67 files) at Boxedwine commit 0fa70a84",
    "verification": "pinned (named in the Boxedwine manifest)"
+  },
+  {
+   "name": "Wine dsound.dll.so changed by AnyTouhou",
+   "files": [
+    "dsound-fix.zip"
+   ],
+   "version": "11.0",
+   "commit": "db11d0fe6a169c457e23d007e20404643d067aa8",
+   "patches": "Boxedwine's wine11_dsound_sse_resampler.patch and wine11_dsound_primary_owner.patch, then dsound-fix/0001-dsound-silence-and-native-mixing.patch",
+   "license": "LGPL-2.1-or-later",
+   "verification": "rebuilt: without our patch the same build equals the image's file except for a folder name in three texts"
+  },
+  {
+   "name": "TinySoundFont",
+   "files": [
+    "midi/tsf.h",
+    "anytouhou-midi.wasm"
+   ],
+   "upstream": "https://github.com/schellingb/TinySoundFont",
+   "commit": "a3621a19c6504885cd9583e6e26c35bc954fc8ec",
+   "license": "MIT",
+   "verification": "pinned"
+  },
+  {
+   "name": "TimGM6mb SoundFont",
+   "files": [
+    "TimGM6mb.sf2"
+   ],
+   "upstream": "https://github.com/musescore/musescore-old commit 90c33ef9d87b3f5ff92efd3b07d89eb455fb1fef, via the Ubuntu package timgm6mb-soundfont",
+   "license": "GPL-2.0-only",
+   "verification": "license read in the package's copyright file; file not compared with upstream"
   },
   {
    "name": "Base image filesystem revision 48",

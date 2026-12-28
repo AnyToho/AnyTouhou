@@ -1,5 +1,5 @@
 # SHA-256  size  file   (files distributed in the AnyTouhou site root; zip members listed for the d3d8 wrapper zips)
-# Generated 2026-12-17 from the release tree (the d3d8wrap-rprof/rhold/rprof2/rlog/rstats.zip lines added 2026-12-21, rsplit.zip 2026-12-22, radapt.zip 2026-12-22, radapt0.zip and rfuse.zip 2026-12-24; the three "lean" engine and cache files 2026-12-25, boxedwine-jit-lean 2026-12-27, boxedwine-jit-legacy-notail-track 2026-12-28). Zip members cannot be checked with sha256sum -c; compare them by hand.
+# Generated 2026-12-17 from the release tree (the d3d8wrap-rprof/rhold/rprof2/rlog/rstats.zip lines added 2026-12-21, rsplit.zip 2026-12-22, radapt.zip 2026-12-22, radapt0.zip and rfuse.zip 2026-12-24; the three "lean" engine and cache files 2026-12-25, boxedwine-jit-lean 2026-12-27, boxedwine-jit-legacy-notail-track and the seven files for ?sound=new 2026-12-28). Zip members cannot be checked with sha256sum -c; compare them by hand.
 a6d8c4412b684e40e7b8b466392dddf64475409eb0ca765c24b458140c175768      510725  bg.jpg
 c4f3c294bb8ba38866e3241e5feb67f5a0150d7697ea737ea3db34e23442dc77      326803  boxedwine-jit-lean.js
 b0e115b6d5cac9e1b6a601551203d5d08ef6a9a4cba1f1c70fb72402ba685dd2     4427287  boxedwine-jit-lean.wasm
@@ -93,3 +93,10 @@ f2b33cd09277f44ae32752d7a519bc15aa097a4de37091eeaf72768a7367b504        5507  re
 bcc38de212c8b9febba11545986bd63184af3198e0632a759dc2541c97c418b1     5235288  wasm-jit-grouped-jitLegacyNoTail.zip
 1e1803aba25ce5c987d59f5c2e84bbccd59dd557a277e4322202510f8ad77656     4776776  wasm-jit-grouped-jitLegacyNoTailLean.zip
 0628207411694987388e8af2fbc432159b825ff5ad2ed2221978584aeac4d9ab    28011044  wasm-jit-modules-jitLegacyNoTail.zip
+c5378b62028c920cb11e4803327983fee2f2cdff5dc89c708e39da417e51c854     5969788  TimGM6mb.sf2
+4539c2104997c9f05791da27dbf4edac4ec72920076bc8a640cd2c82a61bf716       27804  anytouhou-midi.wasm
+37e3aca22d2c24ac73142f6464eb966fc739d2a383b29bbfb95c4b28c50ccbf3      327022  boxedwine-jit-legacy-notail-snd.js
+5800f84380ded211b0bdad83713488e64a489188144c36304a4401ae2eda84e0     4337220  boxedwine-jit-legacy-notail-snd.wasm
+4a5c1238cfaf1b717b2f807f023a83f7686729f640d5c1f3d47b6f19b4c1bf1e      326906  boxedwine-jit-snd.js
+857762325a6f46e646e578057d88fde8d6ab99beb865feb1ba30ffe03520deec     4431340  boxedwine-jit-snd.wasm
+80b0afc6cbaca06b57d28e596e9e32c1642ec43ea6d4d31dd56d60f0e5761983      127803  dsound-fix.zip

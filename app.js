@@ -69,15 +69,16 @@
   //                   vertex buffers with WORLD/TEXTURE0 baked into the vertices (TH06's bullets); a changing texture factor is moved into
   //                   per-vertex colour when that is exact (see d3d8wrap.c); merge0: without moving the factor into vertices; merge2d: without the 3D part
   //   skipFrameFPS=N  the engine's own frame-skip option (0 to 50)
-  //   audioFreq=22050 sound mix rate in Hz (the shell accepts 11025 or 22050)
+  //   audioFreq=22050 sound mix rate in Hz (the shell accepts 11025 or 22050; with ?sound=new also 44100, which is the default there)
+  //   sound=new       test switch: better and cheaper sound (see SOUND below); sound=dll: only the new dsound.dll, on the engine without the helper. Added 2026-12-28
   //   cpu=p2|p3       report an older Pentium II or III instead of the default CPU
   //   wasmModuleBroker=0   turn off the engine's JIT module broker
   //   safe-memory=true     the engine's slower, safer memory mode
   //   disableWasmJitForWrittenCode=true   do not JIT code a program writes itself
   // The log also gets a "[memory]" line whenever the memory use changes by 8 MB or more (see startMemoryReporter).
   const PAGE_PARAMS = new URLSearchParams(location.search);
-  const ENGINE_VARIANTS = ['multiThreadedJit', 'multiThreaded', 'jit', 'release', 'jitLegacy', 'jitLegacyNoTail', 'releaseLegacy', 'jitLegacyNoTailO3', 'jitLegacyNoTailProf', 'jitLegacyNoTailLean', 'jitLean', 'jitLegacyNoTailTrack'];
-  const LEGACY_VARIANTS = ['jitLegacy', 'jitLegacyNoTail', 'releaseLegacy', 'jitLegacyNoTailO3', 'jitLegacyNoTailProf', 'jitLegacyNoTailLean', 'jitLegacyNoTailTrack']; // made with the older exception format
+  const ENGINE_VARIANTS = ['multiThreadedJit', 'multiThreaded', 'jit', 'release', 'jitLegacy', 'jitLegacyNoTail', 'releaseLegacy', 'jitLegacyNoTailO3', 'jitLegacyNoTailProf', 'jitLegacyNoTailLean', 'jitLean', 'jitLegacyNoTailTrack', 'jitLegacyNoTailSnd', 'jitSnd'];
+  const LEGACY_VARIANTS = ['jitLegacy', 'jitLegacyNoTail', 'releaseLegacy', 'jitLegacyNoTailO3', 'jitLegacyNoTailProf', 'jitLegacyNoTailLean', 'jitLegacyNoTailTrack', 'jitLegacyNoTailSnd']; // made with the older exception format
   // Which WebAssembly exception format this browser understands. These are two tiny modules that
   // only validate where the format is known: one returns an exnref value (Chrome/Edge 137+, Firefox
   // 131+, Safari 18.4+), the other uses the older try block (Chrome 95+, Firefox 100+, Safari 15.2+).
@@ -98,9 +99,17 @@
   // ?track=1 or ?track=times: the full tracker (anytouhou-tracker.js). It has its own engine build, which is the iPad's lean one
   // plus measuring points, so it always comes with ?lean=1. The log then keeps every line. Added 2026-12-28.
   const TRACK = !!window.AnyTouhouTracker;
-  const LEAN = TRACK || PAGE_PARAMS.get('lean') === '1';
+  // ?sound=new: Wine's dsound.dll with AnyTouhou's changes (dsound-fix.zip: silent sounds are not converted, and the engine
+  // does the rest), an engine build that can do it in native code (engine-patches/0004), 44,100 Hz instead of 11,025, and
+  // the browser's sound output is started by the tap on Run instead of the first touch in the game. The engine build is
+  // the lean one plus that patch, so it comes with ?lean=1. Added 2026-12-28.
+  const SOUND = ['new', 'dll'].includes(PAGE_PARAMS.get('sound')) ? PAGE_PARAMS.get('sound') : '';
+  const SOUND_ZIP = SOUND ? 'dsound-fix.zip' : '';
+  const LEAN = TRACK || SOUND !== '' || PAGE_PARAMS.get('lean') === '1';
   if (LEAN) VARIANT = { jit: 'jitLean', jitLegacy: 'jitLegacyNoTailLean', jitLegacyNoTail: 'jitLegacyNoTailLean' }[VARIANT] || VARIANT;
+  if (SOUND === 'new') VARIANT = { jitLean: 'jitSnd', jitLegacyNoTailLean: 'jitLegacyNoTailSnd' }[VARIANT] || VARIANT;
   if (TRACK) VARIANT = 'jitLegacyNoTailTrack';
+  const SOUND_ENGINE = VARIANT === 'jitSnd' || VARIANT === 'jitLegacyNoTailSnd';
   // Flat file names, so every file can be uploaded without folders.
   const IS_TOUCH_APPLE = /iPad|iPhone|iPod|Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1; // iPads report as Macintosh
   // Devices where every megabyte counts: Apple touch devices, and anything that says it has 4 GB or less
@@ -144,7 +153,7 @@
     'front.anm', 'music01.anm', 'music02.anm', 'replay00.anm', 'result01.anm', 'text.anm',
     'title01.anm', 'title01s.anm', 'title04.anm', 'title04s.anm',
   ];
-  const BUILD_ID = '20261228f';
+  const BUILD_ID = '20261228i';
 
   // Fetches one file of the site as bytes; null when it is not there.
   async function fetchSiteBytes(url) {
@@ -190,7 +199,7 @@
   }
   const D3D8WRAP_ZIP = D3D8WRAP ? `d3d8wrap-${BREAKS ? 'breaks' : D3D8WRAP}.zip` : ''; // overlay: C:/webgl/d3d8.dll (the wrapper), d3d8_real.dll (the original) and C:/d3d8wrap.cfg
   if (AUTOPILOT) document.documentElement.classList.add('blind');
-  const ENGINE_BASE = { multiThreadedJit: 'boxedwine', jitLegacy: 'boxedwine-jit-legacy', jitLegacyNoTail: 'boxedwine-jit-legacy-notail', releaseLegacy: 'boxedwine-release-legacy', jitLegacyNoTailO3: 'boxedwine-jit-legacy-notail-o3', jitLegacyNoTailProf: 'boxedwine-jit-legacy-notail-prof', jitLegacyNoTailLean: 'boxedwine-jit-legacy-notail-lean', jitLean: 'boxedwine-jit-lean', jitLegacyNoTailTrack: 'boxedwine-jit-legacy-notail-track' }[VARIANT] || `boxedwine-${VARIANT}`;
+  const ENGINE_BASE = { multiThreadedJit: 'boxedwine', jitLegacy: 'boxedwine-jit-legacy', jitLegacyNoTail: 'boxedwine-jit-legacy-notail', releaseLegacy: 'boxedwine-release-legacy', jitLegacyNoTailO3: 'boxedwine-jit-legacy-notail-o3', jitLegacyNoTailProf: 'boxedwine-jit-legacy-notail-prof', jitLegacyNoTailLean: 'boxedwine-jit-legacy-notail-lean', jitLean: 'boxedwine-jit-lean', jitLegacyNoTailTrack: 'boxedwine-jit-legacy-notail-track', jitLegacyNoTailSnd: 'boxedwine-jit-legacy-notail-snd', jitSnd: 'boxedwine-jit-snd' }[VARIANT] || `boxedwine-${VARIANT}`;
   // The engine's JavaScript glue carries AnyTouhou patches (shared JIT cache groups, 20261216c), so it is fetched per build.
   const ENGINE_JS = `${ENGINE_BASE}.js?v=${BUILD_ID}`;
   // Each engine build gets its own JIT cache file; the page asks for that one first (see the fetch hook).
@@ -198,8 +207,8 @@
   // jitLegacyNoTail so far). The page checks nothing about whether they fit, so try it on a spare run first.
   // jitLean and jitLegacyNoTailLean generate the same blocks (only the engine's own code differs), so with ?jitshare=1
   // jitLean uses the other one's file. Not by default: 4.6 ms per frame with it, 4.0 without (Chrome 158, 3 runs each).
-  const JIT_FILE_VARIANT = ENGINE_VARIANTS.includes(PAGE_PARAMS.get('jitfrom')) ? PAGE_PARAMS.get('jitfrom') : VARIANT === 'jitLean' && PAGE_PARAMS.get('jitshare') === '1' ? 'jitLegacyNoTailLean' : VARIANT === 'jitLegacyNoTailTrack' ? 'jitLegacyNoTailLean' : VARIANT;
-  const JIT_STORE_VARIANT = TRACK ? 'jitLegacyNoTailLean' : VARIANT; // the tracker build runs the lean build's stored blocks
+  const JIT_FILE_VARIANT = ENGINE_VARIANTS.includes(PAGE_PARAMS.get('jitfrom')) ? PAGE_PARAMS.get('jitfrom') : (VARIANT === 'jitLean' || VARIANT === 'jitSnd') && PAGE_PARAMS.get('jitshare') === '1' ? 'jitLegacyNoTailLean' : VARIANT === 'jitLegacyNoTailTrack' || VARIANT === 'jitLegacyNoTailSnd' ? 'jitLegacyNoTailLean' : VARIANT === 'jitSnd' ? 'jitLean' : VARIANT;
+  const JIT_STORE_VARIANT = TRACK || VARIANT === 'jitLegacyNoTailSnd' ? 'jitLegacyNoTailLean' : VARIANT === 'jitSnd' ? 'jitLean' : VARIANT; // the tracker and sound builds run the lean build's stored blocks
   const SHARED_CACHE_SOURCE = 'jitLegacyNoTail'; // the engine build the merged caches were recorded on
   // Builds that use those caches as well. jitLegacyNoTailO3 makes the same kind of code (no tail calls), so it always
   // does. jit and jitLegacy only with ?jitshare=1: they make faster tail-call code themselves, and on a Galaxy S25 FE
@@ -324,7 +333,7 @@
   const LAZY_JIT_MAX = PAGE_PARAMS.get('jitmax') === 'all' ? Infinity : (Number(PAGE_PARAMS.get('jitmax')) > 0 ? Math.floor(Number(PAGE_PARAMS.get('jitmax'))) : 2000);
   const LAZY_JIT_FORMAT = 2;              // stored index layout; a different number means unpack again
   const LAZY_JIT_BATCH = 48;              // blocks inflated at the same time while unpacking
-  const LAZY_JIT_VARIANTS = ['jit', 'jitLegacy', 'jitLegacyNoTail', 'jitLegacyNoTailO3', 'jitLegacyNoTailLean', 'jitLean', 'jitLegacyNoTailTrack']; // single-thread builds; the others register blocks natively
+  const LAZY_JIT_VARIANTS = ['jit', 'jitLegacy', 'jitLegacyNoTail', 'jitLegacyNoTailO3', 'jitLegacyNoTailLean', 'jitLean', 'jitLegacyNoTailTrack', 'jitLegacyNoTailSnd', 'jitSnd']; // single-thread builds; the others register blocks natively
   const JIT_NAME = /^(v\d+-[0-9a-f]+-[0-9a-f]+)\.wasm$/;
   const lazyJit = {
     mode: ['eager', 'off', 'reload', 'flat'].includes(PAGE_PARAMS.get('jitcache')) ? PAGE_PARAMS.get('jitcache') : (VARIANT === 'jitLegacyNoTailProf' ? 'off' : 'lazy'),
@@ -1628,7 +1637,8 @@
     }
     navigator.serviceWorker?.addEventListener('controllerchange', () => log('Service worker changed', 'page'));
 
-    log('Build 20261228f (Boxedwine 26R2, Wine 11 image)', 'env');
+    log('Build 20261228i (Boxedwine 26R2, Wine 11 image)', 'env');
+    if (PAGE_PARAMS.get('sound') && !SOUND) log(`?sound=${PAGE_PARAMS.get('sound')} is not known in this build (known: new, dll); the normal sound is used instead.`, 'env');
     if (D3D8WRAP_IGNORED) log(`?d3d8wrap=${D3D8WRAP_IGNORED} is not known in this build (known: merge, adaptive, drop, skip4, rprof, rhold, rprof2, rlog, rstats, rsplit, radapt, radapt0, rfuse, off); the default wrapper (${D3D8WRAP}) is used instead.`, 'env');
     log(`Browser: ${navigator.userAgent}`, 'env');
     log(`Device: memory class ${LOW_MEMORY_DEVICE ? 'low' : 'normal'}, deviceMemory ${DEVICE_MEMORY_GB ? `${DEVICE_MEMORY_GB} GB` : 'not given'}, pointer ${COARSE_POINTER ? 'coarse (touch)' : 'fine (mouse)'}, fullscreen ${document.fullscreenEnabled ? 'yes' : 'no'}, wake lock ${navigator.wakeLock ? 'yes' : 'no'}, cache files for engine ${JIT_FILE_VARIANT}`, 'env');
@@ -1970,6 +1980,10 @@
       const response = await fetch('reg-sound.zip', { method: 'HEAD', cache: 'no-cache' }).catch(() => null);
       if (!response?.ok) throw new Error('reg-sound.zip is missing next to index.html (add &reg=full to the address to start without it).');
     }
+    if (SOUND_ZIP) {
+      const response = await fetch(SOUND_ZIP, { method: 'HEAD', cache: 'no-cache' }).catch(() => null);
+      if (!response?.ok) throw new Error(`sound=${SOUND} needs ${SOUND_ZIP} next to index.html (not found). Remove sound=${SOUND} from the address to start without it.`);
+    }
     if (D3D8WRAP_ZIP) {
       const response = await fetch(D3D8WRAP_ZIP, { method: 'HEAD', cache: 'no-cache' }).catch(() => null);
       if (!response?.ok) throw new Error(`d3d8wrap=${D3D8WRAP} needs ${D3D8WRAP_ZIP} next to index.html (not found). Upload it, or remove d3d8wrap from the address.`);
@@ -1995,7 +2009,7 @@
     }
     if (RECORDING) query.push('jit-record=true');
     // The overlay zip's files replace the same paths in the base image; the engine maps C:/webgl/d3d8.dll onto system32.
-    const overlays = [D3D8WRAP_ZIP, REG_SOUND ? 'reg-sound.zip' : ''].filter(Boolean);
+    const overlays = [D3D8WRAP_ZIP, REG_SOUND ? 'reg-sound.zip' : '', SOUND_ZIP].filter(Boolean);
     if (overlays.length) query.push(`overlay=${overlays.join(';')}`);
     // The shell reads em-env only in this quoted form: %22NAME:value%22
     if (PAGE_PARAMS.get('glthread') === '0') query.push('em-env=%22BOXEDWINE_WEBGL_THREAD_CANVAS:0%22');
@@ -2015,6 +2029,7 @@
       originalSetConfiguration();
       ROOT = WINE_ROOT; // 26R2's setConfiguration resets ROOT to "/root", so this must come after it
       Config.rootZipFile = ROOT_ZIP;
+      if (SOUND_ENGINE && (!PAGE_PARAMS.has('audioFreq') || PAGE_PARAMS.get('audioFreq') === '44100')) Config.audioFreq = 44100; // the shell itself only knows 11025 and 22050
       Config.d_drive = GAME_DRIVE;
       Config.persist_d_drive = false; // installer.js loads and saves this drive itself
     };
@@ -2518,6 +2533,62 @@
   // Also on the next taps, in case the window was not ready the first time.
   for (const type of ['pointerdown', 'keydown']) {
     window.addEventListener(type, () => { if (soundSwitchTries && !soundOpened) setTimeout(switchSoundOn, 0); }, true);
+  }
+
+  // ?sound=new: start the browser's sound output inside the tap on Run. The engine makes its AudioContext later, when the
+  // game opens the sound device, and could then only start it at the first touch in the game; on an iPad 8 that call held
+  // everything up for 0.9 s in the middle of play. The engine gets this one when it asks for an AudioContext.
+  let earlySound = null; // that AudioContext
+  function startSoundEarly() {
+    if (SOUND !== 'new' || !$('sound').checked || typeof AudioContext !== 'function') return;
+    try {
+      const since = performance.now();
+      const Original = window.AudioContext;
+      const context = new Original({ latencyHint: 'interactive' });
+      earlySound = context;
+      // The first worklet module moves Safari's sound to another thread. Without a tap that stops the output until the next
+      // touch, although it still says "running" (seen in WebKit 18.2). So a module that does nothing is loaded within this
+      // tap; the engine's own module later changes nothing any more. Its silent node also keeps the output awake.
+      const url = URL.createObjectURL(new Blob(["registerProcessor('anytouhou-idle', class extends AudioWorkletProcessor { process() { return true; } });"], { type: 'text/javascript' }));
+      context.audioWorklet.addModule(url)
+        .then(() => new AudioWorkletNode(context, 'anytouhou-idle', { numberOfInputs: 0 }).connect(context.destination))
+        .catch((error) => log(`Sound output: the first module did not load: ${describe(error)}`, 'app'))
+        .finally(() => URL.revokeObjectURL(url));
+      const started = context.resume();
+      const called = performance.now() - since;
+      started.then(() => log(`Sound output started with Run: ${context.sampleRate} Hz, the call took ${called.toFixed(0)} ms, running after ${(performance.now() - since).toFixed(0)} ms`, 'app'),
+        (error) => log(`Sound output did not start with Run: ${describe(error)}`, 'app'));
+      window.AudioContext = function (...args) { // used once
+        window.AudioContext = Original;
+        return context.state === 'closed' ? new Original(...args) : context;
+      };
+      // After a phone call or a switch to another app Safari can leave the output "interrupted"; the engine only knows "suspended".
+      const wake = () => { if (context.state === 'interrupted') context.resume().catch(() => {}); };
+      for (const type of ['pointerdown', 'keydown']) window.addEventListener(type, wake, true);
+      document.addEventListener('visibilitychange', () => { if (!document.hidden) wake(); });
+      // Says so in the log when the output stands still although it claims to run.
+      let clock = -1, still = 0;
+      const watch = setInterval(() => {
+        if (context.state === 'closed') { clearInterval(watch); return; }
+        const stands = context.state === 'running' && !document.hidden && context.currentTime === clock;
+        if (stands && ++still === 1) log('Sound output stands still although it says it is running; the next touch should bring it back.', 'warn');
+        if (!stands && still) { log(`Sound output runs again after about ${still * 2} s`, 'app'); still = 0; }
+        clock = context.currentTime;
+      }, 2000);
+    } catch (error) {
+      log(`Sound output could not be started with Run: ${describe(error)}`, 'app');
+    }
+  }
+
+  // ?sound=new: MIDI music (anytouhou-midi.js). The engine calls Module.anytouhouMidi with every MIDI message of the game.
+  function connectMidi() {
+    if (SOUND !== 'new' || !$('sound').checked || !window.AnyTouhouMidi) return;
+    const player = window.AnyTouhouMidi.create({
+      context: () => Module.boxedwineAudio?.context || (earlySound ||= new AudioContext({ latencyHint: 'interactive' })),
+      log: (text) => log(text, 'app'),
+    });
+    Module.anytouhouMidi = player.send;
+    Module.anytouhouMidiPlayer = player;
   }
 
   // ---------- Touch overlay ----------
@@ -3603,6 +3674,8 @@
   }
 
   function runProgram() {
+    startSoundEarly();
+    connectMidi();
     watchPictures();
     leanFile?.start(); // from here on, pieces of the Wine image that nobody reads are forgotten
     if (IS_WEBKIT_ENGINE) { // Chrome frees this by itself while the game runs: 541 MB without these two, 528 and 537 with them

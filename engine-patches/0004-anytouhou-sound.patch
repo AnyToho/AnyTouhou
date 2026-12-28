@@ -1,0 +1,326 @@
+diff --git a/include/anytouhousound.h b/include/anytouhousound.h
+new file mode 100644
+index 00000000..db057239
+--- /dev/null
++++ b/include/anytouhousound.h
+@@ -0,0 +1,224 @@
++// SPDX-License-Identifier: GPL-2.0-or-later
++// Copyright (c) 2026 ToFo (GitHub: AnyToho)
++//
++// AnyTouhou's sound helper: mixes one part of one DirectSound buffer with native code. Wine's dsound.dll (with
++// AnyTouhou's changes) asks for it with cpuid and calls it with int 0x99 (the call number follows as 4 bytes, as for the OpenGL calls). The arithmetic is that of Wine's
++// dlls/dsound/mixer.c, operation by operation and in the same order, so the samples are identical bit for bit.
++// This header has no dependency on the emulator, so that tests can compile it as it is.
++#ifndef __ANYTOUHOUSOUND_H__
++#define __ANYTOUHOUSOUND_H__
++
++#include <cmath>
++#include <cstdint>
++#include <cstring>
++#include <vector>
++
++namespace AnyTouhouSound {
++	constexpr uint32_t CPUID_LEAF = 0x41545330; // "ATS0"
++	constexpr uint32_t VERSION = 0x41540001;
++	constexpr uint32_t CALL_MIX = 0x41545331;
++	constexpr uint32_t CALL_NORM16 = 0x41545332;
++
++	constexpr uint32_t FIR_WIDTH = 64, FIR_WIDTH_SHIFT = 6, FIR_STEP_SHIFT = 7;
++	constexpr uint32_t FIR_COUNT = ((1u << FIR_STEP_SHIFT) + 1) * FIR_WIDTH;
++
++	// Same layout as struct anytouhou_mix in dlls/dsound/mixer.c.
++	struct MixArgs {
++		uint32_t size;
++		uint32_t memory, buflen, secMixpos, looping;
++		uint32_t committed, writelead, committedMixpos, committedSamples;
++		uint32_t bits, isFloat, istride, inChannels, outChannels;
++		uint32_t count, requiredInput;
++		uint32_t freqNum, freqDen, freqAcc;
++		float firgain;
++		uint32_t fir, firCount;
++		uint32_t mixBuffer;
++		uint32_t useVols;
++		float vols[2];
++	};
++	static_assert(sizeof(MixArgs) == 104, "must match dsound.dll");
++
++	typedef float V4 __attribute__((vector_size(16)));
++	typedef float V4u __attribute__((vector_size(16), aligned(4), may_alias));
++
++	inline float fixedToFloat(uint32_t x) { return (int32_t)(x >> 1) * (1.0f / (1ll << 31)); }
++
++	struct Mixer {
++		std::vector<uint8_t> raw;
++		std::vector<float> input, output, mix;
++		alignas(16) float fir[FIR_COUNT];
++		uint64_t firKey = 0; // whose filter table fir holds: it is constant, so it is copied once per process
++
++		// Copies count frames from a guest buffer, wrapping (looping) or continuing with silence (0x80 for 8 bit).
++		template <class Memory>
++		static void readFrames(Memory& memory, uint8_t* out, uint32_t base, uint32_t buflen, bool looping, uint64_t pos,
++				uint32_t bytes, uint8_t silence) {
++			while (bytes) {
++				if (pos >= buflen) {
++					if (!looping) {
++						memset(out, silence, bytes);
++						return;
++					}
++					pos %= buflen;
++				}
++				uint32_t n = (uint32_t)(buflen - pos < bytes ? buflen - pos : bytes);
++				memory.read(out, base + (uint32_t)pos, n);
++				out += n;
++				pos += n;
++				bytes -= n;
++			}
++		}
++
++		static float sample(const uint8_t* p, uint32_t bits, bool isFloat) {
++			if (isFloat) { float f; memcpy(&f, p, 4); return f; }
++			switch (bits) {
++			case 8: return (p[0] - 0x80) / (float)0x80;
++			case 16: { int16_t s; memcpy(&s, p, 2); return s / (float)0x8000; }
++			case 24: return (int32_t)(((uint32_t)p[0] << 8) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 24)) / (float)0x80000000U;
++			default: { int32_t s; memcpy(&s, p, 4); return s / (float)0x80000000U; }
++			}
++		}
++
++		void downsample(uint32_t den, uint32_t accStart, float firgain, uint32_t required, const float* in, float* out) {
++			int64_t mask = ~0ull << (32 - 23 - FIR_STEP_SHIFT);
++			int64_t opos = ((int64_t)den - accStart + (1ll << 32) - 1) & mask;
++			uint32_t step = den & (uint32_t)mask;
++			float rem = fixedToFloat(((uint32_t)opos ^ (uint32_t)mask) << FIR_STEP_SHIFT);
++			float remStep = fixedToFloat((0u - step) << FIR_STEP_SHIFT);
++			for (uint32_t j = 0; j < required; ++j) {
++				float* o = out + ((int32_t)(opos >> 32) - (int32_t)FIR_WIDTH);
++				const float* f = fir + (~(uint32_t)opos >> (32 - FIR_STEP_SHIFT) << FIR_WIDTH_SHIFT);
++				float value = in[j] * firgain;
++				float v0 = (1.0f - rem) * value, v1 = rem * value;
++				V4 w0 = {v0, v0, v0, v0}, w1 = {v1, v1, v1, v1};
++				for (uint32_t i = 0; i < FIR_WIDTH; i += 4) {
++					V4 a = *(const V4u*)(f + i) * w0 + *(const V4u*)(f + FIR_WIDTH + i) * w1;
++					*(V4u*)(o + i) = *(const V4u*)(o + i) + a;
++				}
++				rem += remStep;
++				if (rem >= 1.0f) rem -= 1.0f;
++				opos += step;
++			}
++		}
++
++		void upsample(uint32_t num, uint32_t accStart, uint32_t count, const float* in, float* out) {
++			uint32_t mask = ~0u << (32 - 23 - FIR_STEP_SHIFT);
++			int64_t ipos = accStart & mask;
++			uint32_t step = num & mask;
++			float remInv = fixedToFloat((uint32_t)ipos << FIR_STEP_SHIFT);
++			float remInvStep = fixedToFloat(step << FIR_STEP_SHIFT);
++			for (uint32_t i = 0; i < count; ++i) {
++				const float* c = in + (uint32_t)(ipos >> 32);
++				const float* f = fir + (~(uint32_t)ipos >> (32 - FIR_STEP_SHIFT) << FIR_WIDTH_SHIFT);
++				float rem = 1.0f - remInv;
++				V4 w0 = {remInv, remInv, remInv, remInv}, w1 = {rem, rem, rem, rem}, sum = {0, 0, 0, 0};
++				for (uint32_t j = 0; j < FIR_WIDTH; j += 4)
++					sum += (*(const V4u*)(f + j) * w0 + *(const V4u*)(f + FIR_WIDTH + j) * w1) * *(const V4u*)(c + j);
++				// The order in which upsample_sse() adds the four partial sums.
++				out[i] = (sum[0] + sum[1]) + (sum[2] + sum[3]);
++				remInv += remInvStep;
++				if (remInv >= 1.0f) remInv -= 1.0f;
++				ipos += step;
++			}
++		}
++
++		// Returns false, without having changed anything, if Wine's own code has to do it.
++		template <class Memory>
++		bool run(Memory& memory, const MixArgs& a, uint32_t processId) {
++			const bool resample = a.freqNum != a.freqDen;
++			const uint32_t channels = a.inChannels, bytesPerSample = a.isFloat ? 4 : a.bits / 8;
++			if (a.size != sizeof(MixArgs) || !a.count || a.count > 48000 || !a.buflen || !a.freqNum || !a.freqDen
++					|| channels < 1 || a.outChannels < 1 || a.outChannels > 2 || channels > a.outChannels
++					|| (!a.isFloat && a.bits != 8 && a.bits != 16 && a.bits != 24 && a.bits != 32)
++					|| (a.isFloat && a.bits != 32) || a.istride < bytesPerSample * channels || a.istride > 64
++					|| a.committedSamples > a.requiredInput || a.requiredInput > 4000000 || a.freqAcc >= a.freqDen)
++				return false;
++			uint32_t required = a.count;
++			if (resample) {
++				uint64_t r1 = (a.freqAcc + (uint64_t)(a.count - 1) * a.freqNum) / a.freqDen + FIR_WIDTH;
++				uint64_t r2 = (a.freqAcc + (uint64_t)(a.count - 1 + FIR_WIDTH) * a.freqNum) / a.freqDen;
++				if (a.firCount < FIR_COUNT || a.requiredInput != (r1 > r2 ? r1 : r2)) return false;
++				required = a.requiredInput;
++			} else if (a.requiredInput != a.count) return false;
++
++			const uint8_t silence = a.bits == 8 ? 0x80 : 0;
++			const uint32_t committedBytes = a.committedSamples * a.istride;
++			raw.resize((size_t)required * a.istride);
++			readFrames(memory, raw.data(), a.committed, a.writelead, false, a.committedMixpos, committedBytes, silence);
++			readFrames(memory, raw.data() + committedBytes, a.memory, a.buflen, a.looping != 0,
++				(uint64_t)a.secMixpos + committedBytes, (uint32_t)raw.size() - committedBytes, silence);
++
++			input.resize((size_t)required * channels);
++			for (uint32_t c = 0; c < channels; ++c) {
++				const uint8_t* p = raw.data() + c * bytesPerSample;
++				float* in = input.data() + (size_t)c * required;
++				if (!a.isFloat && a.bits == 16)
++					for (uint32_t i = 0; i < required; ++i, p += a.istride) { int16_t s; memcpy(&s, p, 2); in[i] = s / (float)0x8000; }
++				else
++					for (uint32_t i = 0; i < required; ++i, p += a.istride) in[i] = sample(p, a.bits, a.isFloat != 0);
++			}
++
++			const float* result = input.data();
++			size_t resultStride = required;
++			if (resample) {
++				const uint64_t key = ((uint64_t)processId << 32) | a.fir;
++				if (firKey != key) {
++					memory.read(fir, a.fir, sizeof(fir));
++					firKey = key;
++				}
++				// Padding at both ends, because the filter also writes in front of and behind the wanted samples.
++				resultStride = FIR_WIDTH - 1 + a.count;
++				output.assign(resultStride * channels + FIR_WIDTH - 1, 0.0f);
++				for (uint32_t c = 0; c < channels; ++c) {
++					float* out = output.data() + FIR_WIDTH - 1 + c * resultStride;
++					const float* in = input.data() + (size_t)c * required;
++					if (a.freqNum > a.freqDen) {
++						uint32_t den = (uint32_t)(((uint64_t)a.freqDen << 32) / a.freqNum);
++						uint32_t acc = (uint32_t)(((int64_t)a.freqAcc * den + a.freqDen - 1) / a.freqDen);
++						memset(out, 0, a.count * sizeof(float));
++						downsample(den, acc, a.firgain, required, in, out);
++					} else {
++						uint32_t num = (uint32_t)(((uint64_t)a.freqNum << 32) / a.freqDen);
++						uint32_t acc = (uint32_t)(((uint64_t)a.freqAcc << 32) / a.freqDen);
++						upsample(num, acc, a.count, in, out);
++					}
++				}
++				result = output.data() + FIR_WIDTH - 1;
++			}
++
++			const uint32_t oc = a.outChannels;
++			mix.resize((size_t)a.count * oc);
++			memory.read(mix.data(), a.mixBuffer, (uint32_t)(mix.size() * sizeof(float)));
++			for (uint32_t c = 0; c < oc; ++c) {
++				const float* r = result + (channels == 1 ? 0 : c * resultStride);
++				float* m = mix.data() + c;
++				if (a.useVols)
++					for (uint32_t i = 0; i < a.count; ++i, m += oc) { float v = r[i]; v *= a.vols[c]; *m += v; }
++				else
++					for (uint32_t i = 0; i < a.count; ++i, m += oc) *m += r[i];
++			}
++			memory.write(a.mixBuffer, mix.data(), (uint32_t)(mix.size() * sizeof(float)));
++			return true;
++		}
++
++		template <class Memory>
++		bool norm16(Memory& memory, uint32_t src, uint32_t dst, uint32_t samples) {
++			if (!samples || samples > 200000) return false;
++			mix.resize(samples);
++			raw.resize((size_t)samples * 2);
++			memory.read(mix.data(), src, samples * 4);
++			for (uint32_t i = 0; i < samples; ++i) {
++				float v = mix[i];
++				int16_t s;
++				if (v <= -1.f) s = -0x8000;
++				else if (v >= 1.f * 0x7FFF / 0x8000) s = 0x7FFF;
++				else s = v == v ? (int16_t)(int32_t)std::nearbyintf(v * 0x8000) : 0; // even on a tie, like lrintf
++				memcpy(raw.data() + i * 2, &s, 2);
++			}
++			memory.write(dst, raw.data(), samples * 2);
++			return true;
++		}
++	};
++}
++
++#endif
+diff --git a/source/emulation/cpu/common/cpu.cpp b/source/emulation/cpu/common/cpu.cpp
+index e5201057..ad2ccac0 100644
+--- a/source/emulation/cpu/common/cpu.cpp
++++ b/source/emulation/cpu/common/cpu.cpp
+@@ -1,4 +1,5 @@
+ #include "boxedwine.h"
++#include "anytouhousound.h"
+ 
+ #include "ksignal.h"
+ #include "bufferaccess.h"
+@@ -535,6 +536,12 @@ void CPU::cpuid() {
+             ECX = 0;
+             EDX = 0;
+             break;
++        case AnyTouhouSound::CPUID_LEAF: // dsound.dll asks whether the engine can mix sound
++            EAX = AnyTouhouSound::VERSION;
++            EBX = 0;
++            ECX = 0;
++            EDX = 0;
++            break;
+         default:
+             kwarn_fmt("Unhandled CPUID Function %X", EAX);
+             EAX=0;
+diff --git a/source/kernel/devs/devdsp.cpp b/source/kernel/devs/devdsp.cpp
+index c8b05c49..e336c2e2 100644
+--- a/source/kernel/devs/devdsp.cpp
++++ b/source/kernel/devs/devdsp.cpp
+@@ -79,7 +79,7 @@ void dspShutdown() {
+ 
+ #ifdef __EMSCRIPTEN__
+ void dspSetMaxOutputFreq(U32 freq) {
+-    if (freq == 11025 || freq == 22050) {
++    if (freq == 11025 || freq == 22050 || freq == 44100) {
+         dspMaxOutputFreq = freq;
+     } else {
+         kwarn_fmt("Unsupported Emscripten audio frequency %d, using %d", freq, dspMaxOutputFreq);
+diff --git a/source/opengl/glcommon.cpp b/source/opengl/glcommon.cpp
+index c6f3dc80..402307a8 100644
+--- a/source/opengl/glcommon.cpp
++++ b/source/opengl/glcommon.cpp
+@@ -17,6 +17,7 @@
+  */
+ 
+ #include "boxedwine.h"
++#include "anytouhousound.h"
+ 
+ #ifdef BOXEDWINE_OPENGL
+ #include GLH
+@@ -2696,7 +2697,30 @@ static bool glCanRunOnCurrentThread(U32 index) {
+ }
+ #endif
+ 
++// AnyTouhou, 2026-12-28: native mixing for Wine's dsound.dll, see anytouhousound.h.
++static bool anytouhouSoundCall(CPU* cpu, U32 index) {
++    struct GuestMemory {
++        KMemory* memory;
++        void read(void* p, U32 address, U32 len) { memory->memcpy(p, address, len); }
++        void write(U32 address, const void* p, U32 len) { memory->memcpy(address, p, len); }
++    };
++    static thread_local std::unique_ptr<AnyTouhouSound::Mixer> mixer;
++
++    if (index != AnyTouhouSound::CALL_MIX && index != AnyTouhouSound::CALL_NORM16) return false;
++    if (!mixer) mixer = std::make_unique<AnyTouhouSound::Mixer>();
++    GuestMemory memory = {cpu->memory};
++    if (index == AnyTouhouSound::CALL_MIX) {
++        AnyTouhouSound::MixArgs args;
++        memory.read(&args, EAX, sizeof(args));
++        EAX = mixer->run(memory, args, cpu->thread->process->id) ? 1 : 0;
++    } else {
++        EAX = mixer->norm16(memory, EAX, EDX, ECX) ? 1 : 0;
++    }
++    return true;
++}
++
+ void callOpenGL(CPU* cpu, U32 index) {
++    if (anytouhouSoundCall(cpu, index)) return;
+ #ifdef BOXEDWINE_OPENGL
+     //KNativeWindow::getNativeWindow()->preOpenGLCall(index);
+ #ifdef __EMSCRIPTEN__
+diff --git a/source/sdl/startupArgs.cpp b/source/sdl/startupArgs.cpp
+index cc561ffe..92baca71 100644
+--- a/source/sdl/startupArgs.cpp
++++ b/source/sdl/startupArgs.cpp
+@@ -1168,10 +1168,10 @@ bool StartUpArgs::parseStartupArgs(int argc, const char **argv) {
+ #ifdef __EMSCRIPTEN__
+         } else if (!strcmp(argv[i], "-audioFreq") && i+1<argc) {
+             U32 audioFreq = atoi(argv[i+1]);
+-            if (audioFreq == 11025 || audioFreq == 22050) {
++            if (audioFreq == 11025 || audioFreq == 22050 || audioFreq == 44100) {
+                 this->audioFreq = audioFreq;
+             } else {
+-                klog("-audioFreq must be 11025 or 22050");
++                klog("-audioFreq must be 11025, 22050 or 44100");
+             }
+             i++;
+ #endif
