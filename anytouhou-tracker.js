@@ -136,7 +136,12 @@
     }
     if (stretches.length < 400) { x.rough = true; return; }
     const base = x.blocks.map((b) => Math.max(b.each * 1000, 0.002)), n = x.groups.length;
-    const guess = (s, f) => { let sum = 0; for (const i of s.ids) sum += base[i] * f[x.blocks[i].group]; return sum; };
+    for (const s of stretches) { // each function once, with everything it did in the stretch: the fitting then has far less to go through
+      const sums = new Map();
+      for (const i of s.ids) { const g = x.blocks[i].group; sums.set(g, (sums.get(g) || 0) + base[i]); }
+      s.g = Uint32Array.from(sums.keys()); s.w = Float64Array.from(sums.values());
+    }
+    const guess = (s, f) => { let sum = 0; for (let k = 0; k < s.g.length; k++) sum += s.w[k] * f[s.g[k]]; return sum; };
     const odd = (s, sum) => s.us > 6 * sum + 3 * step; // the device did something else in the middle of it
     const fit = (set) => {
       let real = 0, first = 0;
@@ -148,7 +153,7 @@
         for (const s of set) {
           const sum = guess(s, f); if (odd(s, sum)) continue;
           const ratio = s.us / sum;
-          for (const i of s.ids) { const g = x.blocks[i].group, v = base[i] * f[g]; up[g] += v * ratio; down[g] += base[i]; }
+          for (let k = 0; k < s.g.length; k++) { const g = s.g[k]; up[g] += s.w[k] * f[g] * ratio; down[g] += s.w[k]; }
         }
         for (let g = 0; g < n; g++) if (down[g]) f[g] = (up[g] + 300 * scale) / (down[g] + 300); // 300 us of evidence count for the single timings
       }
@@ -188,19 +193,21 @@
     const cost = Float64Array.from(top, (g) => start[g]), prior = cost.slice(), mean = new Float64Array(m);
     let meanTime = 0, meanCount = 0, noise = 0, used = 0;
     const middle = (a) => a.sort((p, q) => p - q)[a.length >> 1];
+    const rows = [];
+    for (const r of records(bytes)) {
+      if (!use(r)) continue;
+      let t = 0, fresh = 0;
+      for (let i = 0; i < r.zones.length; i += 3) { const z = r.zones[i]; if (z >= Z.THREAD && z < Z.COUNTER) t += r.zones[i + 1]; else if (z === 10) fresh = r.zones[i + 2]; }
+      const runs = new Float32Array(m);
+      for (let i = 0; i < r.groups.length; i += 2) { const j = at[r.groups[i]]; if (j < 0) t -= r.groups[i + 1] * start[r.groups[i]]; else runs[j] = r.groups[i + 1]; }
+      if (fresh <= 3) { meanCount++; meanTime += t; for (let j = 0; j < m; j++) mean[j] += runs[j]; }
+      rows.push({ t, runs, fresh });
+    }
     for (let round = 0; round < 4; round++) {
-      const G = new Float64Array(m * m), h = new Float64Array(m), left = [], ring = [];
+      const G = new Float64Array(m * m), h = new Float64Array(m), left = [];
       used = 0;
-      for (const r of records(bytes)) {
-        if (!use(r)) continue;
-        let t = 0, fresh = 0;
-        for (let i = 0; i < r.zones.length; i += 3) { const z = r.zones[i]; if (z >= Z.THREAD && z < Z.COUNTER) t += r.zones[i + 1]; else if (z === 10) fresh = r.zones[i + 2]; }
-        const runs = new Float64Array(m);
-        for (let i = 0; i < r.groups.length; i += 2) { const j = at[r.groups[i]]; if (j < 0) t -= r.groups[i + 1] * start[r.groups[i]]; else runs[j] = r.groups[i + 1]; }
-        if (!round && fresh <= 3) { meanCount++; meanTime += t; for (let j = 0; j < m; j++) mean[j] += runs[j]; }
-        ring.push({ t, runs, fresh });
-        if (ring.length <= LAG) continue;
-        const old = ring.shift();
+      for (let q = LAG; q < rows.length; q++) {
+        const { t, runs, fresh } = rows[q], old = rows[q - LAG];
         if (fresh > 3 || old.fresh > 3) continue;
         const ids = [], more = [];
         let rest = t - old.t;
@@ -208,10 +215,11 @@
         left.push(Math.abs(rest));
         if (!round || Math.abs(rest) > 4 * noise) continue; // the device was busy with something else
         used++;
-        for (let i = 0; i < ids.length; i++) { const a = ids[i], u = more[i]; h[a] += u * (t - old.t); for (let j = 0; j < ids.length; j++) G[a * m + ids[j]] += u * more[j]; }
+        for (let i = 0; i < ids.length; i++) { const row = ids[i] * m, u = more[i]; h[ids[i]] += u * (t - old.t); for (let j = 0; j <= i; j++) G[row + ids[j]] += u * more[j]; } // ids go up, so this is one half of the table
       }
       noise = Math.max(0.01, 1.4826 * middle(left));
       if (!round) { meanTime /= meanCount || 1; for (let j = 0; j < m; j++) mean[j] /= meanCount || 1; continue; }
+      for (let a = 0; a < m; a++) for (let j = 0; j < a; j++) G[j * m + a] = G[a * m + j];
       const s2 = noise * noise * 4, level = s2 / (0.01 * meanTime) ** 2; // the average picture: to about 1%
       for (let a = 0; a < m; a++) { h[a] += level * mean[a] * meanTime; for (let j = 0; j < m; j++) G[a * m + j] += level * mean[a] * mean[j]; }
       for (let sweep = 0; sweep < 400; sweep++) for (let a = 0; a < m; a++) {
@@ -652,8 +660,12 @@
       moments.push({ frame: g(0), reason: g(1), lost: g(3), ms: g(4), words: new Uint16Array(take(g(5) >>> 0, words * 2).buffer) });
     }
     moments.sort((a, b) => a.frame - b.frame);
+    const breathe = async (what) => { say(what); await new Promise((r) => setTimeout(r, 30)); };
+    await breathe('Working out the tracker\'s results (1 of 3)…');
     const x = readNames(text);
+    await breathe('Working out the tracker\'s results (2 of 3)…');
     calibrate(x, moments);
+    await breathe('Working out the tracker\'s results (3 of 3)…');
     const view = survey(x, record), intro = `${about}\nStarted ${wallStart}\n`, short = [...summaryText(x, record, intro, view)].join('');
     const files = [], step = async (name, chunks) => { say(`Making the tracker file: ${name}…`); await new Promise((r) => setTimeout(r, 20)); files.push(await entry(name, chunks)); };
     await step('summary.txt', [short]);
@@ -671,10 +683,11 @@
       yield* section('record', record);
       for (const m of moments) yield* section(`moment ${m.frame} ${m.reason} ${m.lost} ${m.ms}`, new Uint8Array(m.words.buffer));
     })());
-    // Together over 28 MB: the long list of pictures goes into a second file, because many upload forms stop at 30 MB.
+    // Always one file: on 2026-12-28 an iPad showed no save prompt for the first of two, and it was lost. Over 25 MB the long
+    // list of pictures is left out; raw.bin holds the same numbers.
     const stamp = new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-'), size = files.reduce((n, f) => n + f.packed, 0);
-    const extra = size > 28 * 1048576 ? files.splice(files.findIndex((f) => new TextDecoder().decode(f.name) === 'pictures.txt'), 1) : [];
-    heldFile = { extra: extra.length ? { blob: zip(extra), name: `anytouhou-tracker-${stamp}-pictures.zip` } : null, blob: zip(files), name: `anytouhou-tracker-${stamp}.zip`, summary: short };
+    if (size > 25 * 1048576) files.splice(files.findIndex((f) => new TextDecoder().decode(f.name) === 'pictures.txt'), 1);
+    heldFile = { blob: zip(files), name: `anytouhou-tracker-${stamp}.zip`, summary: short };
     return heldFile;
   }
   root.AnyTouhouTracker = { mode: wanted, start, mark, finish, get running() { return !!wallStart && !stopped; } };

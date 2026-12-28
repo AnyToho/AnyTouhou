@@ -144,7 +144,7 @@
     'front.anm', 'music01.anm', 'music02.anm', 'replay00.anm', 'result01.anm', 'text.anm',
     'title01.anm', 'title01s.anm', 'title04.anm', 'title04s.anm',
   ];
-  const BUILD_ID = '20261228e';
+  const BUILD_ID = '20261228f';
 
   // Fetches one file of the site as bytes; null when it is not there.
   async function fetchSiteBytes(url) {
@@ -1222,16 +1222,19 @@
 
   // Sums the bytes of the files held in the emulator's in-memory file system, split into the
   // game drive and everything else. Also finds the largest few files.
-  function fsUsage() {
+  // Both counts below stop every few steps (yield), so that during play the work can be spread over many short moments.
+  function* fsUsage() {
     const FS = window.FS;
     if (!FS || !FS.root) return null;
     let gameRoot = null;
     try { gameRoot = FS.lookupPath(GAME_DRIVE).node; } catch { /* the game drive is not mounted yet */ }
     const out = { game: 0, other: 0, files: 0, biggest: [] };
     const seen = new Set();
-    const walk = (start, key, skip) => {
+    let steps = 0;
+    const walk = function* (start, key, skip) {
       const stack = [start];
       while (stack.length) {
+        if (++steps % 64 === 0) yield;
         const node = stack.pop();
         if (!node || node === skip || seen.has(node)) continue;
         seen.add(node);
@@ -1254,8 +1257,8 @@
       }
     };
     try {
-      if (gameRoot) walk(gameRoot, 'game', null);
-      walk(FS.root, 'other', gameRoot);
+      if (gameRoot) yield* walk(gameRoot, 'game', null);
+      yield* walk(FS.root, 'other', gameRoot);
     } catch { /* a file system that cannot be walked is left out */ }
     out.biggest = out.biggest.map((b) => {
       let name = '?';
@@ -1265,7 +1268,7 @@
     return out;
   }
 
-  function memorySample(force) {
+  function* memorySample(force) {
     const now = Date.now();
     const engine = typeof Module !== 'undefined' ? Module : null;
     let heap = 0;
@@ -1287,11 +1290,12 @@
       try {
         const words = engine.HEAPU32;
         for (let page = 0; page < words.length; page += 4096) {
+          if (page % 524288 === 0) yield;
           for (let i = page + 5; i < page + 4096; i += 256) if (words[i]) { touched += 16384; break; }
         }
       } catch { touched = 0; }
     }
-    const files = fsUsage();
+    const files = yield* fsUsage();
     const jitBytes = jitMem ? jitMem.merged : 0;
     // Merged JIT cache: the engine compiles a group's module the first time the game needs one of its blocks.
     let cacheBytes = 0, cacheGroups = 0, cacheAll = 0;
@@ -1364,8 +1368,20 @@
       + 'The real total is higher (browser overhead and the machine code made from the JIT are not counted). '
       + 'Example: on an iPad (A12, Safari 18.2) the tab used 1.65 GB while this report said 697 MB, '
       + 'so count on roughly 2-2.5x the added-up number. JIT code here is WebAssembly; the browser keeps it and makes machine code from it.', 'memory');
-    memorySample(true);
-    memTimer = setInterval(() => { const t0 = performance.now(); try { memorySample(false); } catch (error) { /* a failed sample is skipped */ } stallWatch.mark('memory count', t0); }, 2000);
+    // Until 2026-12-28 one count ran in one go every 2 s. On an iPad that took 6 ms (at worst 66), and 80 of the 84 pictures
+    // it fell into were late. While a program runs, a count now starts every 10 s and is done in slices of about 0.3 ms.
+    let job = null, startedAt = 0;
+    for (const _ of memorySample(true)); // eslint-disable-line no-unused-vars
+    const slice = () => {
+      const t0 = performance.now(), end = t0 + (running ? 0.3 : 20);
+      try { do { if (job.next().done) { job = null; break; } } while (performance.now() < end); } catch (error) { job = null; /* a failed sample is skipped */ }
+      stallWatch.mark('memory count', t0);
+      if (job) setTimeout(slice, 50);
+    };
+    memTimer = setInterval(() => {
+      if (job || (running && performance.now() - startedAt < 9900)) return;
+      startedAt = performance.now(); job = memorySample(false); slice();
+    }, 2000);
   }
 
   // Every line is also appended to IndexedDB. After a crash that leaves the tab stuck on "Loading", a new tab
@@ -1612,7 +1628,7 @@
     }
     navigator.serviceWorker?.addEventListener('controllerchange', () => log('Service worker changed', 'page'));
 
-    log('Build 20261228e (Boxedwine 26R2, Wine 11 image)', 'env');
+    log('Build 20261228f (Boxedwine 26R2, Wine 11 image)', 'env');
     if (D3D8WRAP_IGNORED) log(`?d3d8wrap=${D3D8WRAP_IGNORED} is not known in this build (known: merge, adaptive, drop, skip4, rprof, rhold, rprof2, rlog, rstats, rsplit, radapt, radapt0, rfuse, off); the default wrapper (${D3D8WRAP}) is used instead.`, 'env');
     log(`Browser: ${navigator.userAgent}`, 'env');
     log(`Device: memory class ${LOW_MEMORY_DEVICE ? 'low' : 'normal'}, deviceMemory ${DEVICE_MEMORY_GB ? `${DEVICE_MEMORY_GB} GB` : 'not given'}, pointer ${COARSE_POINTER ? 'coarse (touch)' : 'fine (mouse)'}, fullscreen ${document.fullscreenEnabled ? 'yes' : 'no'}, wake lock ${navigator.wakeLock ? 'yes' : 'no'}, cache files for engine ${JIT_FILE_VARIANT}`, 'env');
@@ -3239,7 +3255,7 @@
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 60000);
+    setTimeout(() => URL.revokeObjectURL(url), 600000); // the save prompt can stay open for minutes
   }
   // Writes the log to storage now, so a tab that is killed during a heavy step still shows how far it got.
   const checkpoint = async (text) => { log(text, 'jit'); flushLog(); storeLog(); await pause(60); };
@@ -3651,18 +3667,11 @@
     try {
       const file = await window.AnyTouhouTracker.finish(entries.join('\n'), `Build ${BUILD_ID}, engine ${VARIANT}, ${navigator.userAgent}\nPage ${location.search}, program ${$('exe').value}`, (text) => setStatus(text));
       if (!file) return false;
-      const button = $('track-save');
-      button.hidden = false; button.disabled = false;
-      button.textContent = `Save tracker file (${(file.blob.size / 1048576).toFixed(1)} MB)`;
-      const parts = [file, ...(file.extra ? [file.extra] : [])]; // a very long run makes two files, saved one after the other
-      button.onclick = () => {
-        const part = parts.length > 1 ? parts.shift() : parts[0];
-        saveFile(part.blob, part.name);
-        if (part !== parts[0]) { button.textContent = `Save the second file (${(parts[0].blob.size / 1048576).toFixed(1)} MB)`; setStatus('Saved. There is a second file: press the button again.'); }
-        else setStatus('When the file is saved, press "Stop and reload" once more.');
-      };
+      let kept = false;
+      try { await keepTrackerFile(file); kept = true; } catch (error) { log(`The tracker file could not be kept in browser storage: ${error.message || error}`, 'track'); }
+      showTrackerButton(file, kept);
       log(`Tracker file ready: ${file.name}, ${file.blob.size} bytes`, 'track');
-      setStatus('The tracker file is ready. Press "Save tracker file" first, then "Stop and reload" once more.');
+      setStatus(`The tracker file is ready. Press "Save tracker file". ${kept ? 'It also stays on this device, so you can still save it after a reload.' : 'Check that it is really saved before you press "Stop and reload" again.'}`);
       $('stop').disabled = false;
       return true;
     } catch (error) {
@@ -3671,6 +3680,45 @@
       $('stop').disabled = false;
       return true;
     }
+  }
+
+  // The last tracker file is kept in browser storage until the next one, because a browser can swallow the save prompt
+  // without telling the page (iPad, 2026-12-28), and the reload then took the only copy with it.
+  const TRACK_DB = 'anytouhou-tracker', TRACK_FLAG = 'anytouhou-tracker-file';
+  async function trackerStore(mode, operation) {
+    const db = await new Promise((resolve, reject) => {
+      const request = indexedDB.open(TRACK_DB, 1);
+      request.onupgradeneeded = () => request.result.createObjectStore('files');
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    try {
+      return await new Promise((resolve, reject) => {
+        const transaction = db.transaction('files', mode), request = operation(transaction.objectStore('files'));
+        transaction.oncomplete = () => resolve(request.result);
+        transaction.onerror = transaction.onabort = () => reject(transaction.error || new Error('not stored'));
+      });
+    } finally { db.close(); }
+  }
+  async function keepTrackerFile(file) {
+    await trackerStore('readwrite', (store) => store.put({ blob: file.blob, name: file.name, at: Date.now() }, 'last'));
+    try { localStorage.setItem(TRACK_FLAG, '1'); } catch { /* the button then only shows until the reload */ }
+  }
+  function showTrackerButton(file, kept) {
+    const button = $('track-save');
+    button.hidden = false; button.disabled = false;
+    button.textContent = `Save tracker file (${(file.blob.size / 1048576).toFixed(1)} MB${file.at ? `, ${new Date(file.at).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}` : ''})`;
+    button.onclick = () => {
+      saveFile(file.blob, file.name);
+      setStatus(`Your browser should now ask where to save ${file.name}. If nothing appears, press the button again.${kept ? ' The file stays on this device until the next tracker run.' : ''}`);
+    };
+  }
+  async function offerKeptTrackerFile() {
+    try {
+      if (!localStorage.getItem(TRACK_FLAG)) return;
+      const file = await trackerStore('readonly', (store) => store.get('last'));
+      if (file?.blob && !started) showTrackerButton(file, true);
+    } catch (error) { log(`The kept tracker file could not be read: ${error.message || error}`, 'track'); }
   }
 
   // ---------- Refresh site files ----------
@@ -3761,6 +3809,7 @@
       $('jit-save').onclick = saveJitCache;
     }
     offerStoredJitCache();
+    offerKeptTrackerFile();
     logStorageReport();
     if (RECORDING) {
       // A new run records new blocks, so the button goes back to saving them.
