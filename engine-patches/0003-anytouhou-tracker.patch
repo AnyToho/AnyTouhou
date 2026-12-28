@@ -2,7 +2,7 @@ diff --git a/include/anytouhoutrack.h b/include/anytouhoutrack.h
 new file mode 100644
 --- /dev/null
 +++ b/include/anytouhoutrack.h
-@@ -0,0 +1,138 @@
+@@ -0,0 +1,139 @@
 +/*
 + * SPDX-License-Identifier: GPL-2.0-or-later
 + * Copyright (c) 2026 ToFo (GitHub: AnyToho)
@@ -52,6 +52,7 @@ new file mode 100644
 +    AT_C_DISPATCH = 117,
 +    AT_C_NEWBLOCKS = 118,
 +    AT_C_HEAPMB = 119,
++    AT_C_PROBE = 120,   // ns for a fixed piece of work; 121: ps for one change of part
 +    AT_SYSCALL = 128,   // + number, 440
 +    AT_X11 = 568,       // + number, 456
 +    AT_JS = 1024,       // given out by the page, 1024
@@ -450,7 +451,7 @@ diff --git a/source/util/anytouhoutrack.cpp b/source/util/anytouhoutrack.cpp
 new file mode 100644
 --- /dev/null
 +++ b/source/util/anytouhoutrack.cpp
-@@ -0,0 +1,521 @@
+@@ -0,0 +1,545 @@
 +/*
 + * SPDX-License-Identifier: GPL-2.0-or-later
 + * Copyright (c) 2026 ToFo (GitHub: AnyToho)
@@ -501,6 +502,7 @@ new file mode 100644
 +static U32 emptyN, gapN, gapZone; static bool gapNext;
 +static U32 frames, sampleEvery, rngState = 0x9E3779B9, frameRing, nextJs, readsBefore, blocksBefore, frameFromJs;
 +static U32 regularEvery = 10000;
++static double costSwitchStart, costSwitchJsStart, probeCost[5]; static U32 probeN; static volatile U32 probeSink;
 +
 +static inline double clockNow() { return emscripten_get_now(); }
 +static U32 random32() { rngState ^= rngState << 13; rngState ^= rngState >> 17; rngState ^= rngState << 5; return rngState; }
@@ -806,6 +808,28 @@ new file mode 100644
 +    at.touchedCount = 0; countTouched.clear();
 +    return ran;
 +}
++// Four times a second: how long does a fixed piece of work take now (does the device get slower, for example when it is hot?),
++// and what does one change of part cost now? When that is far from the start value, the new one is used.
++static void probe() {
++    U32 ring = at.ringPos, x = probeSink;
++    double a = clockNow();
++    for (U32 i = 0; i < 40000; i++) { x = x * 1664525u + 1013904223u; x ^= x >> 13; } // each step needs the one before, so nothing can be left out
++    probeSink = x;
++    double b = clockNow();
++    for (int i = 0; i < 200; i++) atLeave(atSwitch(AT_TRACKER));
++    double c = clockNow();
++    at.ringPos = ring;
++    atCnt[AT_C_PROBE] = (U32)((b - a) * 1e6);
++    probeCost[probeN++ % 5] = (c - b) / 400;
++    double sorted[5]; std::copy(probeCost, probeCost + 5, sorted); std::sort(sorted, sorted + 5);
++    double now = (sorted[1] + sorted[2] + sorted[3]) / 3; // without the highest and the lowest: a pause of the device is not a new cost
++    atCnt[AT_C_PROBE + 1] = (U32)((c - b) / 400 * 1e9);
++    if (probeN < 5) return;
++    double ratio = now / costSwitchStart;
++    if (ratio > 0.7 && ratio < 1.3) ratio = 1;
++    ratio = std::min(20.0, std::max(0.3, ratio));
++    costSwitch = costSwitchStart * ratio; costSwitchJs = costSwitchJsStart + costSwitch - costSwitchStart;
++}
 +void atFrameEnd() {
 +    if (!at.level) return;
 +    if (at.level == 1) { // only the length: one reading per picture
@@ -818,6 +842,7 @@ new file mode 100644
 +    atCnt[AT_TRACKER]++;
 +    double t = at.last, ms = t - at.frameStart;
 +    bool newCode = atCnt[AT_TRANSLATE] > 5;
++    if (frames % 16 == 8) probe();
 +    U32 ran = collect();
 +    // The counting of blocks happens inside the threads' zones: move its measured cost to the tracker.
 +    double blockCost = ran * costBlock, threads = 0;
@@ -876,7 +901,7 @@ new file mode 100644
 +    at.level = 2; at.cur = at.outside = AT_MAINLOOP;
 +    a = clockNow();
 +    for (int i = 0; i < 20000; i++) { AtZone z(AT_SCHEDULER); }
-+    costSwitch = (clockNow() - a) / 40000;
++    costSwitch = costSwitchStart = (clockNow() - a) / 40000;
 +    slots.assign(65536, AtSlot{0x1000, nullptr, 0, 0}); at.slots = slots.data(); at.slotCount = 65536;
 +    touched.resize(1u << 19); at.touched = touched.data(); at.touchedCount = 0;
 +    for (U32 i = 0; i < 65536; i++) slots[i].block = i & 4095;
@@ -894,7 +919,7 @@ new file mode 100644
 +    nextRegular = startTime + 3000; nextSecond = startTime + 1000;
 +    return 1;
 +}
-+EMSCRIPTEN_KEEPALIVE void at_js_cost(double ms) { costSwitchJs = ms; }
++EMSCRIPTEN_KEEPALIVE void at_js_cost(double ms) { costSwitchJs = costSwitchJsStart = ms; }
 +EMSCRIPTEN_KEEPALIVE double at_cost(int what) { return what == 0 ? costClock : what == 1 ? costSwitch : what == 2 ? costBlock : costSwitchJs; }
 +EMSCRIPTEN_KEEPALIVE int at_new_zone() { return nextJs < AT_GL ? (int)nextJs++ : AT_GL - 1; }
 +EMSCRIPTEN_KEEPALIVE int at_enter(int zone) {
@@ -923,7 +948,7 @@ new file mode 100644
 +    char line[400];
 +    auto add = [&](const char* text) { names += text; names += '\n'; };
 +    snprintf(line, sizeof(line), "I frames %u bytes %u of %u full %d blocks %u groups %u lengthMs %.1f heapMb %u", frames, (U32)outUsed, (U32)outSize, outFull, (U32)blocks.size(), (U32)groupStart.size(), clockNow() - startTime, (U32)(emscripten_get_heap_size() >> 20)); add(line);
-+    snprintf(line, sizeof(line), "C clock %.7f switch %.7f block %.8f js %.7f every %u emptyN %u emptyMs %.4f gapN %u gapMs %.4f", costClock, costSwitch, costBlock, costSwitchJs, sampleEvery, emptyN, emptyMs, gapN, gapMs); add(line);
++    snprintf(line, sizeof(line), "C clock %.7f switch %.7f block %.8f js %.7f every %u emptyN %u emptyMs %.4f gapN %u gapMs %.4f", costClock, costSwitchStart, costBlock, costSwitchJsStart, sampleEvery, emptyN, emptyMs, gapN, gapMs); add(line);
 +    // Wine starts every program as "wine" and only then loads it: name a process by the programs loaded in it.
 +    for (auto& i : instances) {
 +        const std::string& n = modules[i.module].name;

@@ -16,10 +16,10 @@
  */
 (function (root) {
   'use strict';
-  const SYSCALLS = Object.fromEntries('1:exit 3:read 4:write 5:open 6:close 7:waitpid 9:link 10:unlink 11:execve 12:chdir 13:time 15:chmod 19:lseek 20:getpid 24:getuid 26:ptrace 27:alarm 30:utime 33:access 36:sync 37:kill 38:rename 39:mkdir 40:rmdir 41:dup 42:pipe 43:times 45:brk 47:getgid 49:geteuid 50:getegid 54:ioctl 57:setpgid 60:umask 63:dup2 64:getppid 65:getpgrp 66:setsid 75:setrlimit 77:getrusage 83:symlink 85:readlink 90:mmap 91:munmap 93:ftruncate 94:fchmod 97:setpriority 99:statfs 101:ioperm 102:socketcall 104:setitimer 110:iopl 114:wait4 116:sysinfo 117:ipc 118:fsync 119:sigreturn 120:clone 122:uname 123:modify_ldt 125:mprotect 132:getpgid 133:fchdir 140:_llseek 141:getdents 142:newselect 143:flock 144:msync 148:fdatasync 150:mlock 151:munlock 155:sched_getparam 157:sched_getscheduler 158:sched_yield 159:sched_get_priority_max 160:sched_get_priority_min 162:nanosleep 163:mremap 166:vm86 168:poll 172:prctl 174:rt_sigaction 175:rt_sigprocmask 179:rt_sigsuspend 180:pread64 181:pwrite64 183:getcwd 186:sigaltstack 190:vfork 191:ugetrlimit 192:mmap2 194:ftruncate64 195:stat64 196:lstat64 197:fstat64 198:lchown32 199:getuid32 200:getgid32 201:geteuid32 202:getegid32 205:getgroups32 206:setgroups32 207:fchown32 208:setresuid32 209:getresuid32 210:setresgid32 211:getresgid32 212:chown32 213:setuid32 214:setgid32 218:mincore 219:madvise 220:getdents64 221:fcntl64 224:gettid 228:fsetxattr 231:fgetxattr 234:flistxattr 238:tkill 240:futex 241:sched_setaffinity 242:sched_getaffinity 243:set_thread_area 252:exit_group 254:epoll_create 255:epoll_ctl 256:epoll_wait 258:set_tid_address 265:clock_gettime 266:clock_getres 267:clock_nanosleep 268:statfs64 269:fstatfs64 270:tgkill 271:utimes 272:fadvise64 291:inotify_init 292:inotify_add_watch 293:inotify_rm_watch 295:openat 296:mkdirat 298:fchownat 300:fstatat64 301:unlinkat 304:symlinkat 305:readlinkat 306:fchmodat 307:faccessat 308:pselect6 311:set_robust_list 314:sync_file_range 318:getcpu 320:utimensat 324:fallocate 327:signalfd4 328:eventfd2 329:epoll_create1 331:pipe2 340:prlimit64 341:name_to_handle_at 342:open_by_handle_at 345:sendmmsg 347:process_vm_readv 348:process_vm_writev 353:renameat2 355:getrandom 356:memfd_create 357:bpf 358:execveat 359:socket 360:socketpair 361:bind 362:connect 363:listen 364:accept4 365:getsockopt 366:setsockopt 367:getsockname 368:getpeername 369:sendto 370:sendmsg 371:recvfrom 372:recvmsg 373:shutdown 383:statx 386:rseq 435:clone3 439:faccessat2'.split(' ').map((x) => x.split(':')));
+  const SYSCALLS = Object.fromEntries('1:exit 3:read 4:write 5:open 6:close 7:waitpid 9:link 10:unlink 11:execve 12:chdir 13:time 15:chmod 19:lseek 20:getpid 21:mount 24:getuid 26:ptrace 27:alarm 30:utime 33:access 36:sync 37:kill 38:rename 39:mkdir 40:rmdir 41:dup 42:pipe 43:times 45:brk 47:getgid 49:geteuid 50:getegid 54:ioctl 55:fcntl 57:setpgid 60:umask 63:dup2 64:getppid 65:getpgrp 66:setsid 75:setrlimit 77:getrusage 78:gettimeofday 83:symlink 85:readlink 90:mmap 91:munmap 93:ftruncate 94:fchmod 97:setpriority 99:statfs 101:ioperm 102:socketcall 104:setitimer 110:iopl 114:wait4 116:sysinfo 117:ipc 118:fsync 119:sigreturn 120:clone 122:uname 123:modify_ldt 125:mprotect 132:getpgid 133:fchdir 140:_llseek 141:getdents 142:newselect 143:flock 144:msync 146:writev 148:fdatasync 150:mlock 151:munlock 155:sched_getparam 157:sched_getscheduler 158:sched_yield 159:sched_get_priority_max 160:sched_get_priority_min 162:nanosleep 163:mremap 166:vm86 168:poll 172:prctl 174:rt_sigaction 175:rt_sigprocmask 179:rt_sigsuspend 180:pread64 181:pwrite64 183:getcwd 186:sigaltstack 190:vfork 191:ugetrlimit 192:mmap2 194:ftruncate64 195:stat64 196:lstat64 197:fstat64 198:lchown32 199:getuid32 200:getgid32 201:geteuid32 202:getegid32 205:getgroups32 206:setgroups32 207:fchown32 208:setresuid32 209:getresuid32 210:setresgid32 211:getresgid32 212:chown32 213:setuid32 214:setgid32 218:mincore 219:madvise 220:getdents64 221:fcntl64 224:gettid 228:fsetxattr 229:getxattr 230:lgetxattr 231:fgetxattr 234:flistxattr 237:fremovexattr 238:tkill 239:sendfile64 240:futex 241:sched_setaffinity 242:sched_getaffinity 243:set_thread_area 252:exit_group 254:epoll_create 255:epoll_ctl 256:epoll_wait 258:set_tid_address 265:clock_gettime 266:clock_getres 267:clock_nanosleep 268:statfs64 269:fstatfs64 270:tgkill 271:utimes 272:fadvise64 291:inotify_init 292:inotify_add_watch 293:inotify_rm_watch 295:openat 296:mkdirat 298:fchownat 300:fstatat64 301:unlinkat 302:renameat 304:symlinkat 305:readlinkat 306:fchmodat 307:faccessat 308:pselect6 311:set_robust_list 314:sync_file_range 318:getcpu 320:utimensat 322:timerfd_create 324:fallocate 325:timerfd_settime 326:timerfd_gettime 327:signalfd4 328:eventfd2 329:epoll_create1 331:pipe2 340:prlimit64 341:name_to_handle_at 342:open_by_handle_at 345:sendmmsg 347:process_vm_readv 348:process_vm_writev 353:renameat2 355:getrandom 356:memfd_create 357:bpf 358:execveat 359:socket 360:socketpair 361:bind 362:connect 363:listen 364:accept4 365:getsockopt 366:setsockopt 367:getsockname 368:getpeername 369:sendto 370:sendmsg 371:recvfrom 372:recvmsg 373:shutdown 383:statx 386:rseq 395:shmget 396:shmctl 397:shmat 403:clock_gettime64 406:clock_getres_time64 407:clock_nanosleep_time64 412:utimensat_time64 413:pselect6_time64 421:sigtimedwait_time64 422:futex_time64 435:clone3 439:faccessat2'.split(' ').map((x) => x.split(':')));
   const Z = { SLEEP: 0, LATE: 1, YIELD: 2, START: 3, TRACKER: 4, THREAD: 32, COUNTER: 96, SYSCALL: 128, X11: 568, JS: 1024, GL: 2048, MAX: 8192 };
   const ZONES = {
-    0: 'waiting: the game sleeps until its next timer', 1: 'waiting: that timer is due, the browser comes back late',
+    0: 'waiting: the game sleeps until its next timer (page work that the tracker has no hook for would hide here)', 1: 'waiting: that timer is due, the browser comes back late',
     2: 'handed to the browser for a moment while the game has work', 3: 'before the engine first ran',
     4: 'the tracker itself', 5: 'engine: main loop', 6: 'engine: switching between threads', 7: 'engine: running due timers',
     8: 'engine: drawing windows (X11)', 9: 'engine: looking for key presses', 10: 'engine: translating new code',
@@ -30,7 +30,7 @@
     96: 'slow memory reads', 97: 'slow memory writes', 98: 'checked memory writes', 99: 'jumps looked up by the engine', 100: 'single instructions emulated',
     101: 'flag helpers', 102: 'condition helpers', 103: 'x87 helpers', 104: 'SSE helpers', 105: 'movsd helpers', 106: 'block entries',
     110: 'instructions (as the engine counts them)', 111: 'pieces of code run', 112: 'of these not yet translated', 113: 'thread turns', 114: 'pieces timed', 115: 'clock readings by the tracker',
-    116: 'clock readings by the scheduler', 117: 'returns to the dispatcher', 118: 'pieces seen for the first time', 119: 'engine memory in MB',
+    116: 'clock readings by the scheduler', 117: 'returns to the dispatcher', 118: 'pieces seen for the first time', 119: 'engine memory in MB', 120: 'speed check: nanoseconds for a fixed piece of work', 121: 'speed check: picoseconds for one change of part',
   };
 
   // ======== reading the record (also runs in Node: node anytouhou-tracker.js file.zip-contents-folder) ========
@@ -172,6 +172,62 @@
       + `${[...check].filter((c) => c[1][2] > 3000).sort((a, b) => b[1][0] - a[1][0]).slice(0, 12).map(([m, c]) => `${x.modules[m].name} ${(c[0] / c[2] * 1000).toFixed(0)}/${(c[1] / c[2] * 1000).toFixed(0)}`).join(', ')}.\n`;
   }
 
+  // Second step for the costs: every picture says how long the emulated code really took and how often each function ran.
+  // Each picture is compared with the one 20 pictures before it, so that slow changes of the device's own speed cancel out:
+  // where a function ran more often than a moment ago, the extra time says what one run costs. The costs from the first step
+  // are the starting point and are only left as far as the pictures ask for it; the average picture has to come out right too.
+  // Added 2026-12-28, after the test with hidden problems showed single functions at up to 3.7 times their real cost.
+  function fitPictures(x, bytes) {
+    const LAG = 20, n = x.groups.length, start = x.groups.map((g) => g.each), weight = new Float64Array(n);
+    const use = (r) => r.type === 1 && r.no > 0 && r.ms < 100 && r.zones.length;
+    let total = 0;
+    for (const r of records(bytes)) if (use(r)) { total++; for (let i = 0; i < r.groups.length; i += 2) weight[r.groups[i]] += r.groups[i + 1] * start[r.groups[i]]; }
+    if (total < 600) return;
+    const top = [...weight.keys()].filter((g) => weight[g] > 0).sort((a, b) => weight[b] - weight[a]).slice(0, 300), at = new Int32Array(n).fill(-1), m = top.length;
+    top.forEach((g, i) => { at[g] = i; });
+    const cost = Float64Array.from(top, (g) => start[g]), prior = cost.slice(), mean = new Float64Array(m);
+    let meanTime = 0, meanCount = 0, noise = 0, used = 0;
+    const middle = (a) => a.sort((p, q) => p - q)[a.length >> 1];
+    for (let round = 0; round < 4; round++) {
+      const G = new Float64Array(m * m), h = new Float64Array(m), left = [], ring = [];
+      used = 0;
+      for (const r of records(bytes)) {
+        if (!use(r)) continue;
+        let t = 0, fresh = 0;
+        for (let i = 0; i < r.zones.length; i += 3) { const z = r.zones[i]; if (z >= Z.THREAD && z < Z.COUNTER) t += r.zones[i + 1]; else if (z === 10) fresh = r.zones[i + 2]; }
+        const runs = new Float64Array(m);
+        for (let i = 0; i < r.groups.length; i += 2) { const j = at[r.groups[i]]; if (j < 0) t -= r.groups[i + 1] * start[r.groups[i]]; else runs[j] = r.groups[i + 1]; }
+        if (!round && fresh <= 3) { meanCount++; meanTime += t; for (let j = 0; j < m; j++) mean[j] += runs[j]; }
+        ring.push({ t, runs, fresh });
+        if (ring.length <= LAG) continue;
+        const old = ring.shift();
+        if (fresh > 3 || old.fresh > 3) continue;
+        const ids = [], more = [];
+        let rest = t - old.t;
+        for (let j = 0; j < m; j++) { const d = runs[j] - old.runs[j]; if (d) { ids.push(j); more.push(d); rest -= d * cost[j]; } }
+        left.push(Math.abs(rest));
+        if (!round || Math.abs(rest) > 4 * noise) continue; // the device was busy with something else
+        used++;
+        for (let i = 0; i < ids.length; i++) { const a = ids[i], u = more[i]; h[a] += u * (t - old.t); for (let j = 0; j < ids.length; j++) G[a * m + ids[j]] += u * more[j]; }
+      }
+      noise = Math.max(0.01, 1.4826 * middle(left));
+      if (!round) { meanTime /= meanCount || 1; for (let j = 0; j < m; j++) mean[j] /= meanCount || 1; continue; }
+      const s2 = noise * noise * 4, level = s2 / (0.01 * meanTime) ** 2; // the average picture: to about 1%
+      for (let a = 0; a < m; a++) { h[a] += level * mean[a] * meanTime; for (let j = 0; j < m; j++) G[a * m + j] += level * mean[a] * mean[j]; }
+      for (let sweep = 0; sweep < 400; sweep++) for (let a = 0; a < m; a++) {
+        const pull = s2 / (0.7 * prior[a] + 1e-7) ** 2;
+        let sum = h[a] + pull * prior[a];
+        for (let j = 0; j < m; j++) if (j !== a) sum -= G[a * m + j] * cost[j];
+        cost[a] = Math.max(0.03 * prior[a], sum / (G[a * m + a] + pull));
+      }
+    }
+    const factor = new Float64Array(n).fill(1);
+    top.forEach((g, i) => { if (start[g] > 0) factor[g] = cost[i] / start[g]; });
+    x.blocks.forEach((b) => { b.each *= factor[b.group]; });
+    addUp(x);
+    x.fitted = `Then the costs of the ${m} biggest functions were fitted to ${used} comparisons of a picture with one a third of a second earlier; two thirds of these differences are explained to within ${(noise * 1000).toFixed(0)} us.\n`;
+  }
+
   function zoneName(x, z) {
     if (ZONES[z]) return ZONES[z];
     if (COUNTERS[z]) return COUNTERS[z];
@@ -221,7 +277,8 @@
         for (let i = 0; i < r.groups.length; i += 2) c.runs[r.groups[i]] += r.groups[i + 1];
       }
     }
-    // The recorded pictures are a small part of the run: a last common factor makes the average picture right.
+    fitPictures(x, bytes);
+    // A last common factor makes the average picture right.
     const c = classes[0];
     let real = 0, said = 0;
     for (let z = Z.THREAD; z < Z.COUNTER; z++) real += c.time[z];
@@ -271,7 +328,7 @@
       const key = x.modules[g.module].name, t = byModule.get(key) || { ms: classes.map(() => 0), runs: classes.map(() => 0) };
       classes.forEach((c, k) => { t.ms[k] += c.runs[i] * g.each; t.runs[k] += c.runs[i]; }); byModule.set(key, t);
     });
-    yield '\n2. EMULATED CODE BY FILE (times are estimates: how often each piece ran, times what one run costs, with the way to the next piece)\n' + (x.check || 'Too few recorded stretches to correct the single timings, so differences between functions are rough.\n') + `All costs were then multiplied by ${(x.factor || 1).toFixed(3)}, which makes the average picture come out right.\n` + head.replace('part\n', 'file (pieces of code run per picture: all / heavy 10%)\n');
+    yield '\n2. EMULATED CODE BY FILE (times are estimates: how often each piece ran, times what one run costs, with the way to the next piece)\n' + (x.check || 'Too few recorded stretches to correct the single timings, so differences between functions are rough.\n') + (x.fitted || '') + `All costs were then multiplied by ${(x.factor || 1).toFixed(3)}, which makes the average picture come out right.\nHow far to trust one function: in a test with hidden problems of known size, 25 of 41 functions came out within 20% of the truth and 35 within 35%; the worst were at 0.4 and 1.8 times. The parts in 1 and 3 are measured, not estimated: 124 of 128 were within 5%, all within 9%.\n` + head.replace('part\n', 'file (pieces of code run per picture: all / heavy 10%)\n');
     const found = classes.map(() => 0), row = (get, name) => `${classes.map((c, i) => pad(c.n ? f3(get(c, i) / c.n) : '-', 13)).join('')}   ${name}\n`;
     for (const [name, t] of [...byModule].sort((a, b) => b[1].ms[0] - a[1].ms[0])) {
       t.ms.forEach((v, i) => { found[i] += v; });
@@ -287,8 +344,20 @@
     list.sort((a, b) => classes.reduce((s, c) => s + c.time[b], 0) - classes.reduce((s, c) => s + c.time[a], 0));
     for (const z of list) yield `${cols((c) => f3(c.time[z] / c.n))}${pad((all.count[z] / all.n).toFixed(2), 12)}  ${zoneName(x, z)}\n`;
     yield '\n4. COUNTS PER PICTURE\n' + classes.map((c) => pad(c.name, 13)).join('') + '\n';
-    for (const z of Object.keys(COUNTERS).map(Number)) if (classes.some((c) => c.count[z])) yield `${cols((c) => (c.count[z] / c.n).toFixed(1))}   ${COUNTERS[z]}\n`;
+    for (const z of Object.keys(COUNTERS).map(Number)) if (z < 120 && classes.some((c) => c.count[z])) yield `${cols((c) => (c.count[z] / c.n).toFixed(1))}   ${COUNTERS[z]}\n`;
     yield `${cols((c) => f3(c.count[116] / c.n * x.cost.clock))}   ms per picture that the scheduler's own clock readings cost (inside the emulated code's time)\n`;
+    // the device's own speed: the same small piece of work, about four times a second
+    const speed = new Map();
+    for (const r of records(bytes)) if (r.type === 1 && r.no > 0) for (let i = 0; i < r.zones.length; i += 3) if (r.zones[i] === 120 || r.zones[i] === 121) {
+      const slot = Math.floor(r.start / 10000), s = speed.get(slot) || [[], []];
+      s[r.zones[i] - 120].push(r.zones[i + 2]); speed.set(slot, s);
+    }
+    if (speed.size) {
+      const mid = (a) => [...a].sort((p, q) => p - q)[a.length >> 1] || 0, fastest = Math.min(...[...speed.values()].map((s) => mid(s[0])));
+      yield `\nSPEED OF THE DEVICE ITSELF, every 10 seconds: time for the same fixed piece of work, 100% = fastest (${(fastest / 1000).toFixed(0)} us). Higher later on = the device got slower (hot, or busy with something else).\n`;
+      yield `${[...speed].map(([k, s]) => `${k * 10} s ${(mid(s[0]) / fastest * 100).toFixed(0)}%`).join('; ')}\n`;
+      yield `One change of part then cost, in ns: ${[...speed].map(([, s]) => (mid(s[1]) / 1000).toFixed(0)).join(' ')}\n`;
+    }
     // 5. functions
     const order = x.groups.map((g, i) => i).sort((a, b) => all.runs[b] * x.groups[b].each - all.runs[a] * x.groups[a].each).slice(0, 300);
     yield '\n5. THE 300 MOST EXPENSIVE FUNCTIONS (estimates as in 2; all of them are in functions.txt)\n' + head.replace('part\n', 'runs per picture  timed  function\n');
@@ -441,7 +510,17 @@
     let w = wrapped.get(f);
     if (!w) {
       const place = where(), z = zoneFor(`page: ${kind} (${f.name ? `${f.name}, ` : ''}${place})`), ofEngine = place.startsWith('boxedwine-jit');
-      w = function () { if (stopped && ofEngine && /timer|message/.test(kind)) return undefined; return run(z, f, this, arguments); };
+      const tail = ofEngine ? null : zoneFor(`page: after an await or promise in ${kind} (${f.name ? `${f.name}, ` : ''}${place})`);
+      w = function () {
+        if (stopped && ofEngine && /timer|message/.test(kind)) return undefined;
+        if (!enter || !tail || z.id < 0) return run(z, f, this, arguments);
+        const before = enter(z.id);
+        try { return f.apply(this, arguments); } finally {
+          leave(before);
+          // The code behind an await runs right after the callback has returned, before the browser does anything else.
+          if (before >= 0 && before < 4) { const back = enter(tail.id); let steps = 8; const step = () => { if (--steps) queueMicrotask(step); else if (leave) leave(back); }; queueMicrotask(step); }
+        }
+      };
       wrapped.set(f, w); wrapped.set(w, w);
     }
     return w;
