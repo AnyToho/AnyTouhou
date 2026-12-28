@@ -79,7 +79,9 @@ translated line are shown in the page histories on thpatch.net (for example http
 | `thcrap/repos/thpatch/lang_en/th06/spells.js`, `stages.js`, `musiccmt.js` | Spell card, stage and music comment names in English | thpatch.net says its translation pages are CC BY-SA 4.0 (https://creativecommons.org/licenses/by-sa/4.0/). The site footer, read on 2026-12-27, says "Content is available under Creative Commons Attribution-ShareAlike 4.0 International unless otherwise noted". **Not checked page by page** for such notes. |
 | `thcrap/repos/thpatch/lang_en/th06/msg*.dat.jdiff` (dialogue), `end*.end.jdiff` (ending text), `patches/th06-en.json` (our JSON conversion of the same dialogue and ending text) | English story and ending scripts | **Uncertain.** The thpatch.net TH06 page is understood to say that no license is given for its scripts, so CC BY-SA 4.0 cannot simply be assumed for them. Ending text also falls under ZUN's rule below. To be confirmed with the Touhou Patch Center before release. |
 
-Changes by AnyToho: none to the text. `patches/th06-en.json` is a format conversion. If these texts are
+Changes by AnyToho: since 2026-12-28, 18 TH06 dialogue boxes have their line break in another place so that no line
+is cut off, and one line is shortened ("Wasn't there an island somewhere around here?" lost "somewhere"); this is done
+by `thcrap-bake.js` when the game is loaded, the data files are unchanged. Otherwise none to the text. `patches/th06-en.json` is a format conversion. If these texts are
 confirmed as CC BY-SA 4.0, they stay under CC BY-SA 4.0 (attribution, same license) even inside this repository.
 
 ### 2. Pictures (25 PNG files and `th06logo.jpg` in `thcrap/repos/thpatch/lang_en/th06/`): REMOVED from this release
