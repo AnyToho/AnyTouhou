@@ -1,0 +1,985 @@
+diff --git a/include/anytouhoutrack.h b/include/anytouhoutrack.h
+new file mode 100644
+--- /dev/null
++++ b/include/anytouhoutrack.h
+@@ -0,0 +1,138 @@
++/*
++ * SPDX-License-Identifier: GPL-2.0-or-later
++ * Copyright (c) 2026 ToFo (GitHub: AnyToho)
++ *
++ * AnyTouhou full tracker, engine part. Only compiled with -DANYTOUHOU_TRACK (the separate "track" engine build).
++ * Every moment belongs to exactly one zone. Entering or leaving a zone reads the clock once and gives the time since the
++ * last reading to the zone that was active, so the zones of a picture always add up to the picture's whole time.
++ * Pieces of emulated code are far too many to time one by one: each run is counted and written to the order recorder,
++ * and a random few are timed. What the tracker itself costs is measured at the start and booked to its own zone.
++ */
++#ifndef ANYTOUHOU_TRACK_H
++#define ANYTOUHOU_TRACK_H
++
++#ifdef ANYTOUHOU_TRACK
++
++class CPU;
++class DecodedOp;
++class KThread;
++
++enum : U32 {
++    AT_OUT_SLEEP = 0,   // game asleep, its next timer is not due yet
++    AT_OUT_LATE = 1,    // that timer is due, the browser has not come back yet
++    AT_OUT_YIELD = 2,   // game has work, control was handed to the browser for a moment
++    AT_OUT_START = 3,   // before the engine's first turn
++    AT_TRACKER = 4,
++    AT_MAINLOOP = 5,
++    AT_SCHEDULER = 6,
++    AT_TIMERS = 7,
++    AT_XDRAW = 8,
++    AT_INPUT = 9,
++    AT_TRANSLATE = 10,
++    AT_INSTANTIATE = 11,
++    AT_DECODE = 12,
++    AT_PAGELOAD = 13,
++    AT_TITLE = 14,
++    AT_AUDIO = 15,
++    AT_THREAD = 32,     // 64 zones, one per emulated thread
++    AT_COUNTER = 96,    // counted only, no time
++    AT_C_HELPER = 96,   // 11 of them, see WasmJitHelperStat
++    AT_C_INSTR = 110,
++    AT_C_BLOCKS = 111,
++    AT_C_INTERP = 112,
++    AT_C_SLICES = 113,
++    AT_C_SAMPLES = 114,
++    AT_C_READS = 115,
++    AT_C_CLOCK = 116,   // the scheduler's own clock readings
++    AT_C_DISPATCH = 117,
++    AT_C_NEWBLOCKS = 118,
++    AT_C_HEAPMB = 119,
++    AT_SYSCALL = 128,   // + number, 440
++    AT_X11 = 568,       // + number, 456
++    AT_JS = 1024,       // given out by the page, 1024
++    AT_GL = 2048,       // + number
++    AT_MAX = 8192,
++};
++
++struct AtSlot { U32 eip; void* memory; U32 block; U32 count; }; // count: runs in this picture
++
++struct AtState {
++    U32 level;          // 0 off, 1 only the length of every picture, 2 everything
++    U32 cur;
++    U32 outside;        // zone to fall back to when nothing of ours runs
++    U32 ringPos;
++    U32 sampleLeft;
++    U32 sampleBlock;    // block being timed + 1
++    U32 slotCount;
++    U32 lastBlock;
++    U16* ring;
++    AtSlot* slots;
++    U32* touched;       // the slots that ran in this picture
++    U32 touchedCount;
++    double last;
++    double frameStart;
++    double* acc;
++    U32* cnt;
++};
++extern AtState at;
++static constexpr U32 AT_RING_MASK = (1u << 21) - 1;
++
++U32 atSwitch(U32 zone);                 // returns the zone that was active
++void atLeave(U32 previous);
++U32 atThreadZone(KThread* thread);
++U32 atResolve(CPU* cpu, DecodedOp* op, U32 tableIndex, U32 eip, bool interpreted);
++void atCountInterpreted(U32 block);
++void atSampleStart(U32 block);
++void atSampleEnd();
++void atForgetSlot(U32 tableIndex);
++void atFrameEnd();
++void atMainLoopEnd(bool idle, U32 waitMs);
++
++struct AtZone {
++    U32 previous;
++    bool active;
++    explicit AtZone(U32 zone) : previous(0), active(at.level == 2) {
++        if (active) { previous = atSwitch(zone); at.cnt[zone]++; }
++    }
++    ~AtZone() { if (active && at.level == 2) atLeave(previous); }
++};
++
++// AT_TIMED(zone) call(...): C++17 creates the zone before the call and ends it after
++template <class T> static inline T operator<<(const AtZone&, T value) { return value; }
++
++static inline void atCount(U32 zone, U32 n = 1) { if (at.level == 2) at.cnt[zone] += n; }
++
++static inline void atRecordBlock(U32 block) {
++    U16* ring = at.ring;
++    if (block >= 0xE000) ring[at.ringPos++ & AT_RING_MASK] = (U16)(0xE000 | (block >> 16));
++    ring[at.ringPos++ & AT_RING_MASK] = (U16)block;
++    at.lastBlock = block;
++    if (--at.sampleLeft == 0) atSampleStart(block);
++}
++
++// Before one compiled block is called.
++static inline void atBlock(CPU* cpu, DecodedOp* op, U32 tableIndex, U32 eip, void* memory) {
++    if (at.level != 2) return;
++    AtSlot* slot = at.slots + tableIndex;
++    if (tableIndex >= at.slotCount || slot->eip != eip || slot->memory != memory) {
++        atResolve(cpu, op, tableIndex, eip, false);
++        slot = at.slots + tableIndex;
++    }
++    if (!slot->count++) at.touched[at.touchedCount++] = tableIndex; // everything a run needs is in one cache line
++    atRecordBlock(slot->block);
++}
++static inline void atBlockDone() { if (at.sampleBlock) atSampleEnd(); }
++
++#define AT_CAT2(a, b) a##b
++#define AT_CAT(a, b) AT_CAT2(a, b)
++#define AT_ZONE(zone) AtZone AT_CAT(atZone, __LINE__)(zone)
++#define AT_COUNT(...) atCount(__VA_ARGS__)
++#define AT_ONLY(...) __VA_ARGS__
++#define AT_TIMED(zone) AtZone(zone) <<
++#else
++#define AT_ZONE(zone) do {} while (0)
++#define AT_COUNT(...) do {} while (0)
++#define AT_ONLY(...)
++#define AT_TIMED(zone)
++#endif
++#endif
+diff --git a/include/boxedwine.h b/include/boxedwine.h
+--- a/include/boxedwine.h
++++ b/include/boxedwine.h
+@@ -122,6 +122,7 @@
+ #include "../source/emulation/cpu/common/cpu.h"
+ #include "kpoll.h"
+ #include "kthread.h"
++#include "anytouhoutrack.h"
+ #include "kfilelock.h"
+ #include "kobject.h"
+ #include "ktimer.h"
+diff --git a/platform/sdl/kdspaudio.cpp b/platform/sdl/kdspaudio.cpp
+--- a/platform/sdl/kdspaudio.cpp
++++ b/platform/sdl/kdspaudio.cpp
+@@ -361,6 +361,7 @@
+ static SDL_TimerID drainTimer = 0;
+ 
+ static Uint32 SDLCALL drainTimerCb(Uint32 interval, void* /*param*/) {
++	AT_ZONE(AT_AUDIO);
+ 	std::vector<BOXEDWINE_CONDITION> readyConditions;
+ 
+ 	{
+diff --git a/source/emulation/cpu/normal/normalCPU.cpp b/source/emulation/cpu/normal/normalCPU.cpp
+--- a/source/emulation/cpu/normal/normalCPU.cpp
++++ b/source/emulation/cpu/normal/normalCPU.cpp
+@@ -456,6 +456,7 @@
+                 U32 eipLen = 0;
+                 U32 address = startIp;
+ 
++                AT_ZONE(AT_DECODE);
+                 op = decodeBlock(this, startIp, this->isBig(), opCount, eipLen);
+                 if (!op) {
+                     return nullptr;
+@@ -557,6 +558,15 @@
+         startNewJIT(this, getEipAddress(), nextOp);
+     }
+ #endif
++#ifdef ANYTOUHOU_TRACK
++    bool atInterpreted = at.level == 2 && nextOp->pfn != thread->process->startJITOp;
++    if (atInterpreted) {
++        U32 atPiece = atResolve(this, nextOp, 0, getEipAddress(), true);
++        atCountInterpreted(atPiece);
++        atRecordBlock(atPiece);
++        AT_COUNT(AT_C_INTERP);
++    }
++#endif
+     if (nextOp->runCount <= JIT_RUN_COUNT) {
+         firstOp(this, nextOp);
+     } else {
+@@ -565,6 +575,7 @@
+ #endif
+         nextOp->pfn(this, nextOp);
+     }
++    AT_ONLY(if (atInterpreted) atBlockDone();)
+ #else
+     nextOp->pfn(this, nextOp);
+ #endif
+diff --git a/source/emulation/cpu/wasm/jitWasmCodeGen.cpp b/source/emulation/cpu/wasm/jitWasmCodeGen.cpp
+--- a/source/emulation/cpu/wasm/jitWasmCodeGen.cpp
++++ b/source/emulation/cpu/wasm/jitWasmCodeGen.cpp
+@@ -1112,6 +1112,10 @@
+ 
+ #define WASM_JIT_HELPER_STAT(STAT) wasmJitRecordHelperCall(WasmJitHelperStat::STAT)
+ #define WASM_JIT_HELPER_DETAIL(DETAIL) wasmJitRecordHelperDetail(WasmJitHelperDetail::DETAIL)
++#elif defined(ANYTOUHOU_TRACK)
++enum class AtHelper : U8 { ReadMem, WriteMem, WriteMemCheck, FetchNext, Emulate, Flags, Cond, X87, Sse, Movsd32r, BlockEnter };
++#define WASM_JIT_HELPER_STAT(STAT) AT_COUNT(AT_C_HELPER + (U32)AtHelper::STAT)
++#define WASM_JIT_HELPER_DETAIL(DETAIL) do {} while (0)
+ #else
+ #define WASM_JIT_HELPER_STAT(STAT) do {} while (0)
+ #define WASM_JIT_HELPER_DETAIL(DETAIL) do {} while (0)
+@@ -4186,6 +4190,7 @@
+ #else
+     U32 chainedBlocks = 0;
+     U32 chainedInstructionCount = 0;
++    AT_COUNT(AT_C_DISPATCH);
+     bool memoryArraysChecked = false;
+     WASM_JIT_PROFILE_ONLY(bool loopProfileSample = wasmJitProfileLoopSample();)
+     while (op && op->pfnJitCode && chainedBlocks < WASM_JIT_CHAIN_BLOCK_LIMIT && !cpu->yield) {
+@@ -4223,7 +4228,9 @@
+             memoryArraysChecked = true;
+         }
+         WASM_JIT_PROFILE_ONLY(if (profileSample) { wasmJitProfileAddElapsedScaled(g_wasmJitProfileStartPreCallUs, startPreCallNs); })
++        AT_ONLY(atBlock(cpu, op, (U32)tableIndex, cpu->getEipAddress(), cpu->memory);)
+         boxedwine_wasm_call_block(tableIndex, (int)(uintptr_t)cpu, (int)wasmJitRelocBaseForTable(tableIndex));
++        AT_ONLY(atBlockDone();)
+         WASM_JIT_PROFILE_ONLY(if (profileSample) { U64 startPostCallNs = wasmJitProfileNowNs(); wasmJitProfileAddElapsedScaled(g_wasmJitProfileStartPostCallUs, startPostCallNs); wasmJitProfileAddElapsedScaled(g_wasmJitProfileStartUs, profileStartNs); })
+         WASM_JIT_PROFILE_ONLY(if (profileSample) { wasmJitProfileChainTarget(cpu, cpu->nextOp, WASM_JIT_PROFILE_TIMING_SAMPLE); })
+         // nextOp is updated by the WASM block itself (via helper call).
+@@ -5076,7 +5083,7 @@
+ 
+     std::vector<int> slots(liveIds.size(), -1);
+     bool retryProbe = wasmJitBeginOomRetryProbe();
+-    int result = boxedwine_wasm_instantiate_runtime_batch(merged.data(), (int)merged.size(), g_wasmHelperTable, WASM_HELPER_COUNT, (int)liveIds.size(), slots.data());
++    int result = AT_TIMED(AT_INSTANTIATE) boxedwine_wasm_instantiate_runtime_batch(merged.data(), (int)merged.size(), g_wasmHelperTable, WASM_HELPER_COUNT, (int)liveIds.size(), slots.data());
+     if (result == WASM_JIT_BATCH_PAUSED) {
+         wasmJitRecordOomPause();
+         for (WasmJitBatchEntryId id : liveIds) {
+@@ -5123,7 +5130,7 @@
+ 
+ static void attemptTinyAnonymousPromotion(WasmJitPendingBlock& pending, bool retainOnOom) {
+     bool retryProbe = wasmJitBeginOomRetryProbe();
+-    int tableIdx = boxedwine_wasm_instantiate(pending.bytes.data(), (int)pending.bytes.size(), g_wasmHelperTable, WASM_HELPER_COUNT);
++    int tableIdx = AT_TIMED(AT_INSTANTIATE) boxedwine_wasm_instantiate(pending.bytes.data(), (int)pending.bytes.size(), g_wasmHelperTable, WASM_HELPER_COUNT);
+     if (tableIdx >= 0) {
+         g_wasmJitCompilationPaused = false;
+         wasmJitRecordOomResumption(retryProbe);
+@@ -15753,7 +15760,7 @@
+     // fresh compiles; a plain session goes straight to instantiation.
+     int tableIdx = -1;
+     if (wasmJitPersistenceActive()) {
+-        tableIdx = boxedwine_wasm_lookup_cached(
++        tableIdx = AT_TIMED(AT_INSTANTIATE) boxedwine_wasm_lookup_cached(
+             cacheEip, blockHash, g_wasmHelperTable, WASM_HELPER_COUNT,
+             (U32)(uintptr_t)immediateRelocArray.get(),
+             (U32)m_relocValues.size(),
+@@ -15793,7 +15800,7 @@
+             return;
+         }
+         bool retryProbe = wasmJitBeginOomRetryProbe();
+-        tableIdx = boxedwine_wasm_instantiate(m_wasmBinary.data(), (int)m_wasmBinary.size(), g_wasmHelperTable, WASM_HELPER_COUNT);
++        tableIdx = AT_TIMED(AT_INSTANTIATE) boxedwine_wasm_instantiate(m_wasmBinary.data(), (int)m_wasmBinary.size(), g_wasmHelperTable, WASM_HELPER_COUNT);
+         wasmJitRecordStandaloneTranslation(m_wasmBinary.size(), tableIdx, retryProbe);
+     }
+   #else
+@@ -15809,7 +15816,7 @@
+         }
+     }
+     bool retryProbe = wasmJitBeginOomRetryProbe();
+-    int tableIdx = boxedwine_wasm_instantiate(m_wasmBinary.data(), (int)m_wasmBinary.size(), g_wasmHelperTable, WASM_HELPER_COUNT);
++    int tableIdx = AT_TIMED(AT_INSTANTIATE) boxedwine_wasm_instantiate(m_wasmBinary.data(), (int)m_wasmBinary.size(), g_wasmHelperTable, WASM_HELPER_COUNT);
+     wasmJitRecordStandaloneTranslation(m_wasmBinary.size(), tableIdx, retryProbe);
+   #endif
+ #endif
+@@ -16628,6 +16635,7 @@
+ }
+ 
+ void startNewJIT(CPU* cpu, U32 address, DecodedOp* op) {
++    AT_ZONE(AT_TRANSLATE);
+ #ifdef BOXEDWINE_WASM_JIT_PROFILE
+     U64 jitStartUs = wasmJitProfileNowNs();
+ #endif
+@@ -16665,6 +16673,7 @@
+             }
+ #else
+             boxedwine_wasm_free_block(tableIdx);
++            AT_ONLY(atForgetSlot((U32)tableIdx);)
+             releasedSlot = true;
+             // The function is now unreachable (removeFunction); release its
+             // relocation slot array. Every pointer in it shared this block's
+diff --git a/source/emulation/softmmu/soft_file_map.cpp b/source/emulation/softmmu/soft_file_map.cpp
+--- a/source/emulation/softmmu/soft_file_map.cpp
++++ b/source/emulation/softmmu/soft_file_map.cpp
+@@ -88,6 +88,7 @@
+ }
+ 
+ bool FilePage::loadPage(MMU* mmu, U32 pageIndex, bool readFault, bool writeFault) {
++    AT_ZONE(AT_PAGELOAD);
+     KThread* thread = KThread::currentThread();
+     U32 address = pageIndex << K_PAGE_SHIFT;
+     while (true) {
+diff --git a/source/kernel/kscheduler.cpp b/source/kernel/kscheduler.cpp
+--- a/source/kernel/kscheduler.cpp
++++ b/source/kernel/kscheduler.cpp
+@@ -155,6 +155,7 @@
+ #endif
+     // Scheduling uses monotonic host time, independent of the guest's clock
+     // adjustment and changes to the system date/time.
++    AT_COUNT(AT_C_CLOCK);
+ #ifdef __EMSCRIPTEN__
+     return (U64)(emscripten_get_now() * 1000.0);
+ #else
+@@ -192,6 +193,7 @@
+ 
+ void runThreadSlice(KThread* thread) {
+     CPU* cpu;
++    AT_ZONE(atThreadZone(thread));
+ 
+     cpu = thread->cpu;
+     if (thread->ptraceStopped) {
+@@ -244,9 +246,12 @@
+ #endif
+ 
+     cpu->instructionCount+=cpu->blockInstructionCount;
++    AT_COUNT(AT_C_INSTR, cpu->blockInstructionCount);
++    AT_COUNT(AT_C_SLICES);
+ }
+ 
+ void runTimers() {
++    AT_ZONE(AT_TIMERS);
+     U32 millies = KSystem::getMilliesSinceStart();
+     timers.for_each([millies] (KListNode<KTimerCallback*>* node) {
+         KTimerCallback* timer = node->data;
+@@ -271,6 +276,7 @@
+     
+     XServer* server = XServer::getServer(true);
+     if (server) {
++        AT_ZONE(AT_XDRAW);
+         server->isDisplayDirty = true; // a bit of a hack, sometimes popups in Basstour get missed and don't draw
+         server->draw();
+     }
+diff --git a/source/kernel/syscall.cpp b/source/kernel/syscall.cpp
+--- a/source/kernel/syscall.cpp
++++ b/source/kernel/syscall.cpp
+@@ -2721,7 +2721,10 @@
+ #ifndef BOXEDWINE_MULTI_THREADED
+         U64 startTime = KSystem::getMicroCounter();
+ #endif
+-        result = syscallFunc[EAX](cpu, eipCount);
++        {
++            AT_ZONE(AT_SYSCALL + EAX);
++            result = syscallFunc[EAX](cpu, eipCount);
++        }
+ #ifndef BOXEDWINE_MULTI_THREADED
+         U64 diff = KSystem::getMicroCounter()-startTime;
+         sysCallTime+=diff;  
+diff --git a/source/opengl/glcommon.cpp b/source/opengl/glcommon.cpp
+--- a/source/opengl/glcommon.cpp
++++ b/source/opengl/glcommon.cpp
+@@ -2696,7 +2696,17 @@
+ }
+ #endif
+ 
++#ifdef ANYTOUHOU_TRACK
++#ifndef BOXEDWINE_WEBGL_COUNTERS
++#include "glCounters.h"
++#endif
++static_assert(AT_GL + GL_FUNC_COUNT < AT_MAX, "too few tracker zones for the GL functions");
++const char* atGlName(U32 index) { return GLCallCounters::name(index); }
++U32 atGlCount() { return GL_FUNC_COUNT; }
++#endif
++
+ void callOpenGL(CPU* cpu, U32 index) {
++    AT_ZONE(AT_GL + (index < GL_FUNC_COUNT ? index : 0));
+ #ifdef BOXEDWINE_OPENGL
+     //KNativeWindow::getNativeWindow()->preOpenGLCall(index);
+ #ifdef __EMSCRIPTEN__
+diff --git a/source/opengl/sdl/sdlgl.cpp b/source/opengl/sdl/sdlgl.cpp
+--- a/source/opengl/sdl/sdlgl.cpp
++++ b/source/opengl/sdl/sdlgl.cpp
+@@ -1080,7 +1080,12 @@
+ }
+ #endif
+ 
++#ifdef ANYTOUHOU_TRACK
++struct AtFrame { ~AtFrame() { atFrameEnd(); } }; // the picture is finished when glSwapBuffers returns
++#endif
++
+ void KOpenGLSdl::glSwapBuffers(KThread* thread, const std::shared_ptr<XDrawable>& d) {
++    AT_ONLY(AtFrame atFrame;)
+     if (d->eglSwapInterval >= 0 && !d->isWindow) {
+         if (pglFlush) pglFlush();
+         return;
+diff --git a/source/sdl/emscripten/mainloop.cpp b/source/sdl/emscripten/mainloop.cpp
+--- a/source/sdl/emscripten/mainloop.cpp
++++ b/source/sdl/emscripten/mainloop.cpp
+@@ -125,6 +125,7 @@
+             }
+         }
+     }
++    AT_ONLY(atMainLoopEnd(idle, mode == EM_TIMING_SETTIMEOUT ? (U32)value : 0);)
+     if (mode != mainLoopTimingMode || (mode == EM_TIMING_SETTIMEOUT && value != mainLoopTimingValue)) {
+         emscripten_set_main_loop_timing(mode, mode == EM_TIMING_SETTIMEOUT ? value : 0);
+         mainLoopTimingMode = mode;
+@@ -165,6 +166,7 @@
+ }
+ 
+ void mainloop() {
++    AT_ZONE(AT_MAINLOOP);
+     U64 startTime = KSystem::getMicroCounter();
+     checkBrowserSocketEvents();
+     bool idle = false;
+@@ -174,6 +176,7 @@
+     while (1) {
+         bool ran;
+         try {
++            AT_ZONE(AT_SCHEDULER);
+             ran = runSlice();
+         } catch (...) {
+             if (!recoverRunSliceException()) {
+@@ -182,19 +185,24 @@
+             break;
+         }
+ 
++        AT_ONLY({ AT_ZONE(AT_INPUT);)
+         KNativeSystem::tick();
++        AT_ONLY(})
+ #ifdef BOXEDWINE_RECORDER
+         BOXEDWINE_RECORDER_RUN_SLICE();
+ #endif
+ #ifdef BOXEDWINE_MULTI_THREADED
+         checkWaitingNativeSockets(0);
+ #endif
++        AT_ONLY(bool inputZone = at.level == 2; U32 inputBefore = inputZone ? atSwitch(AT_INPUT) : 0; if (inputZone) at.cnt[AT_INPUT]++;)
+         if (!KNativeSystem::getCurrentInput()->processEvents()) {
+             KNativeSystem::cleanup();
+             return;
+         }
++        AT_ONLY(if (at.level == 2 && inputZone) { inputZone = false; atLeave(inputBefore); })
+         t = KSystem::getMilliesSinceStart();                
+         if (lastTitleUpdate+1000 < t) {
++            AT_ZONE(AT_TITLE);
+             lastTitleUpdate = t;
+             U32 mipsRaw = getMIPS();
+             U32 mipsMin = 0, mipsMax = 0;
+diff --git a/source/util/anytouhoutrack.cpp b/source/util/anytouhoutrack.cpp
+new file mode 100644
+--- /dev/null
++++ b/source/util/anytouhoutrack.cpp
+@@ -0,0 +1,521 @@
++/*
++ * SPDX-License-Identifier: GPL-2.0-or-later
++ * Copyright (c) 2026 ToFo (GitHub: AnyToho)
++ *
++ * AnyTouhou full tracker, engine part; see include/anytouhoutrack.h.
++ */
++#include "boxedwine.h"
++
++#ifdef ANYTOUHOU_TRACK
++#include "../emulation/cpu/decoder.h"
++#include <emscripten/emscripten.h>
++#include <emscripten/heap.h>
++#include <algorithm>
++#include <map>
++#include <string>
++#include <unordered_map>
++#include <vector>
++
++const char* atGlName(U32 index);
++U32 atGlCount();
++
++AtState at;
++static double atAcc[AT_MAX];
++static U32 atCnt[AT_MAX];
++
++struct Block { U32 address; U32 pid; U32 instance; U32 group; U16 ops; U8 call; U8 interpreted; };
++struct Module { std::string name; std::string path; U32 size; std::vector<std::pair<U32, std::string>> symbols; };
++struct Instance { void* memory; U32 pid; U32 base; U32 end; U32 module; };
++struct Capture { U32 frame; U32 reason; U32 words; U32 lost; double ms; U16* data; };
++enum : U32 { CAPTURE_REGULAR = 1, CAPTURE_SLOW = 2, CAPTURE_FREEZE = 3, CAPTURE_NEWCODE = 4 };
++
++static std::vector<Block> blocks;
++static std::vector<U32> counts, countTouched, touched, totals, secondSeen, sampleN;
++static std::vector<double> sampleT;
++static std::vector<Module> modules;
++static std::vector<Instance> instances;
++static std::unordered_map<U64, U32> blockByAddress;     // pid << 32 | address
++static std::map<U64, U32> groupByAddress;               // starts of functions
++static std::vector<U32> groupStart, groupSum;
++static std::unordered_map<U32, U32> threadZones;
++static std::unordered_map<U32, std::string> processNames, threadNames;
++static std::vector<Capture> captures;
++static std::vector<AtSlot> slots;
++static std::string names;
++
++static U8* out; static size_t outSize, outUsed; static bool outFull;
++static double startTime, dueAt, nextRegular, nextSecond, costSwitch, costSwitchJs, costBlock, costClock, sampleStartAcc, emptyMs, gapMs;
++static U32 emptyN, gapN, gapZone; static bool gapNext;
++static U32 frames, sampleEvery, rngState = 0x9E3779B9, frameRing, nextJs, readsBefore, blocksBefore, frameFromJs;
++static U32 regularEvery = 10000;
++
++static inline double clockNow() { return emscripten_get_now(); }
++static U32 random32() { rngState ^= rngState << 13; rngState ^= rngState >> 17; rngState ^= rngState << 5; return rngState; }
++
++static inline void note(double t) { // one clock reading: into the order recorder with zone and time (0.1 us)
++    U32 when = (U32)((t - at.frameStart) * 10000.0);
++    U16* r = at.ring;
++    r[at.ringPos++ & AT_RING_MASK] = 0xF000;
++    r[at.ringPos++ & AT_RING_MASK] = (U16)at.cur;
++    r[at.ringPos++ & AT_RING_MASK] = (U16)when;
++    r[at.ringPos++ & AT_RING_MASK] = (U16)(when >> 16);
++}
++static inline void settle(double cost) { // gives the time since the last reading to the active zone, minus what the reading costs
++    double t = clockNow();
++    atAcc[at.cur] += t - at.last - cost;
++    if (at.cur == AT_OUT_SLEEP && t > dueAt) { // the browser came back later than the game's next timer
++        double late = std::min(t - dueAt, t - at.last);
++        atAcc[AT_OUT_LATE] += late; atAcc[AT_OUT_SLEEP] -= late;
++        atCnt[AT_OUT_LATE]++;
++    }
++    atAcc[AT_TRACKER] += cost;
++    at.last = t;
++    atCnt[AT_C_READS]++;
++}
++U32 atSwitch(U32 zone) {
++    U32 previous = at.cur;
++    settle(costSwitch);
++    at.cur = zone;
++    note(at.last);
++    return previous;
++}
++void atLeave(U32 previous) {
++    settle(costSwitch);
++    at.cur = previous < 4 ? at.outside : previous;
++    note(at.last);
++}
++// A sample is four readings: start, start again (nothing in between, so this shows what a timing adds by itself), end of
++// the piece, and the moment the next piece is about to start (the way from one piece to the next).
++void atSampleStart(U32 block) {
++    at.sampleLeft = sampleEvery / 2 + random32() % sampleEvery;
++    settle(costSwitch);
++    note(at.last);
++    if (gapNext) {
++        gapNext = false;
++        if (gapZone == at.cur) { gapMs += atAcc[at.cur] - sampleStartAcc; gapN++; }
++        return;
++    }
++    sampleStartAcc = atAcc[at.cur];
++    settle(costSwitch);
++    note(at.last);
++    emptyMs += atAcc[at.cur] - sampleStartAcc; emptyN++;
++    sampleStartAcc = atAcc[at.cur];
++    at.sampleBlock = block + 1;
++}
++void atSampleEnd() {
++    U32 block = at.sampleBlock - 1;
++    at.sampleBlock = 0;
++    settle(costSwitch);
++    note(at.last);
++    // Only this zone's own time counts: system calls and WebGL calls made inside the block are zones of their own.
++    sampleT[block] += atAcc[at.cur] - sampleStartAcc;
++    sampleN[block]++;
++    atCnt[AT_C_SAMPLES]++;
++    sampleStartAcc = atAcc[at.cur]; gapZone = at.cur; gapNext = true; at.sampleLeft = 1;
++}
++static void addRuns(U32 block, U32 n) {
++    if (!counts[block]) countTouched.push_back(block);
++    counts[block] += n;
++}
++void atCountInterpreted(U32 block) { addRuns(block, 1); }
++static void emptySlot(AtSlot& s) { if (s.count) { addRuns(s.block, s.count); s.count = 0; } }
++static U32 collect();
++void atForgetSlot(U32 tableIndex) {
++    if (at.touchedCount > (1u << 18)) collect(); // a very long picture with much code thrown away: keep the list short
++    if (tableIndex < at.slotCount) { emptySlot(at.slots[tableIndex]); at.slots[tableIndex].eip = 0; }
++}
++
++U32 atThreadZone(KThread* thread) {
++    if (at.level != 2) return AT_THREAD;
++    auto it = threadZones.find(thread->id);
++    if (it != threadZones.end()) return it->second;
++    U32 zone = AT_THREAD + std::min<U32>(63, (U32)threadZones.size());
++    threadZones[thread->id] = zone;
++    threadNames[zone] += (threadNames[zone].empty() ? "" : " + ") + std::string("thread ") + std::to_string(thread->id) +
++        " of process " + std::to_string(thread->process->id);
++    return zone;
++}
++
++// ---- names of modules and functions, read from the emulated process's memory when a module is met the first time ----
++static bool readable(KMemory* m, U32 address, U32 len) { return address + len >= address && m->canRead(address, len); }
++static std::string readString(KMemory* m, U32 address, U32 limit = 200) {
++    std::string s;
++    while (s.size() < limit) {
++        if (!readable(m, address, 1)) break;
++        char c = (char)m->readb(address++);
++        if (!c) break;
++        s += (c < 33 || c > 126) ? '?' : c;
++    }
++    return s;
++}
++static bool peModule(KMemory* m, U32 base, Module& mod) {
++    if (!readable(m, base, 0x400) || m->readw(base) != 0x5A4D) return false;
++    U32 pe = base + m->readd(base + 0x3C);
++    if (pe - base > 0x1000 || !readable(m, pe, 0x100) || m->readd(pe) != 0x4550) return false;
++    mod.size = m->readd(pe + 0x50);
++    U32 exp = m->readd(pe + 0x78), expSize = m->readd(pe + 0x7C);
++    if (m->readw(pe + 0x18) != 0x10B || !exp || !readable(m, base + exp, 40)) return true;
++    U32 e = base + exp;
++    mod.name = readString(m, base + m->readd(e + 12));
++    U32 nFunc = std::min<U32>(m->readd(e + 20), 20000), nName = std::min<U32>(m->readd(e + 24), 20000);
++    U32 funcs = base + m->readd(e + 28), nameTable = base + m->readd(e + 32), ords = base + m->readd(e + 36);
++    if (!readable(m, funcs, nFunc * 4) || !readable(m, nameTable, nName * 4) || !readable(m, ords, nName * 2)) return true;
++    for (U32 i = 0; i < nName; i++) {
++        U32 ord = m->readw(ords + i * 2);
++        if (ord >= nFunc) continue;
++        U32 rva = m->readd(funcs + ord * 4);
++        if (rva >= exp && rva < exp + expSize) continue; // forwarded to another module
++        mod.symbols.push_back({rva, readString(m, base + m->readd(nameTable + i * 4), 100)});
++    }
++    std::sort(mod.symbols.begin(), mod.symbols.end());
++    return true;
++}
++static void elfSymbols(KMemory* m, U32 base, Module& mod) {
++    if (!readable(m, base, 0x200) || m->readd(base) != 0x464C457F || m->readb(base + 4) != 1) return;
++    U32 ph = base + m->readd(base + 28), phn = m->readw(base + 44), bias = base, dyn = 0;
++    if (!readable(m, ph, phn * 32)) return;
++    if (m->readw(base + 16) == 2) bias = 0; // a program at a fixed address
++    for (U32 i = 0; i < phn; i++) if (m->readd(ph + i * 32) == 2) dyn = bias + m->readd(ph + i * 32 + 8);
++    U32 sym = 0, str = 0;
++    for (U32 a = dyn; dyn && readable(m, a, 8) && m->readd(a); a += 8) {
++        U32 tag = m->readd(a), value = m->readd(a + 4);
++        if (tag == 5 || tag == 6) { if (value < base) value += bias; (tag == 5 ? str : sym) = value; }
++    }
++    if (!sym || str <= sym || str - sym > 16 * 30000) return;
++    for (U32 a = sym; a + 16 <= str && readable(m, a, 16); a += 16) {
++        U32 value = m->readd(a + 4);
++        if ((m->readb(a + 12) & 15) != 2 || !value || !m->readw(a + 14)) continue;
++        mod.symbols.push_back({bias ? value : value - base, readString(m, str + m->readd(a), 100)});
++    }
++    std::sort(mod.symbols.begin(), mod.symbols.end());
++}
++static U32 findInstance(KThread* thread, U32 address) {
++    KMemory* m = thread->memory;
++    U32 pid = thread->process->id;
++    for (U32 i = (U32)instances.size(); i-- > 0;) {
++        const Instance& x = instances[i];
++        if (x.pid == pid && x.memory == m && address >= x.base && address < x.end) return i;
++    }
++    Module mod{};
++    U32 base = 0, end = 0;
++    BString path = thread->process->getModuleName(address);
++    std::string file = path == "Unknown" ? "" : path.c_str();
++    U32 low = address & 0xFFFF0000;
++    for (U32 step = 0; step < 512 && low >= 0x10000; step++, low -= 0x10000) {
++        Module pe{};
++        if (!m->canRead(low >> K_PAGE_SHIFT) || !peModule(m, low, pe)) continue;
++        if (address - low < pe.size) { mod = pe; base = low; end = low + pe.size; }
++        break;
++    }
++    if (!base && !file.empty()) {
++        U32 offset = thread->process->getModuleEip(address);
++        base = (address & K_PAGE_MASK) == (offset & K_PAGE_MASK) ? address - offset : address & 0xFFFFF000;
++        end = (address & 0xFFFFF000) + 0x1000;
++        while (end - base < 0x2000000 && thread->process->getModuleName(end) == path) end += 0x1000;
++        mod.size = end - base;
++        elfSymbols(m, base, mod);
++    }
++    if (!base) { base = address & 0xFFFF0000; end = base + 0x10000; mod.size = 0x10000; if (end < base) end = 0xFFFFFFFF; }
++    if (mod.name.empty()) {
++        if (!file.empty()) mod.name = file.substr(file.find_last_of('/') + 1);
++        else {
++            char text[40]; snprintf(text, sizeof(text), "memory-%08x", base);
++            mod.name = mod.size == 0x10000 ? text : thread->process->name.c_str();
++        }
++    }
++    for (char& c : mod.name) if (c == ' ') c = '_';
++    mod.path = file;
++    U32 index = 0;
++    while (index < modules.size() && !(modules[index].name == mod.name && modules[index].size == mod.size)) index++;
++    if (index == modules.size()) modules.push_back(std::move(mod));
++    instances.push_back({m, pid, base, end, index});
++    return (U32)instances.size() - 1;
++}
++static U32 newGroup(U64 key, U32 block) {
++    U32 group = (U32)groupStart.size();
++    groupStart.push_back(block); groupSum.push_back(0);
++    groupByAddress[key] = group;
++    return group;
++}
++U32 atResolve(CPU* cpu, DecodedOp* op, U32 tableIndex, U32 eip, bool interpreted) {
++    KThread* thread = cpu->thread;
++    U64 key = ((U64)thread->process->id << 32) | eip;
++    auto found = blockByAddress.find(key);
++    U32 block;
++    if (found != blockByAddress.end()) {
++        block = found->second;
++        if (!interpreted) { blocks[block].interpreted = 0; if (op->blockOpCount) blocks[block].ops = op->blockOpCount; }
++    } else {
++        AtZone zone(AT_TRACKER);
++        block = (U32)blocks.size();
++        blockByAddress[key] = block;
++        atCnt[AT_C_NEWBLOCKS]++;
++        processNames[thread->process->id] = thread->process->name.c_str();
++        U32 instance = findInstance(thread, eip);
++        U32 ops = op->blockOpCount, n = 0;
++        bool call = false;
++        for (DecodedOp* o = op; o && n < (ops ? ops : 512); o = o->next, n++) call = o->isCall();
++        ops = n;
++        // Where does a function start? At a published name, or where a call went to, or after padding.
++        bool start = blocks.size() && blocks[at.lastBlock].call && blocks[at.lastBlock].pid == thread->process->id;
++        const Instance& in = instances[instance];
++        auto& symbols = modules[in.module].symbols;
++        U32 rva = eip - in.base;
++        auto s = std::lower_bound(symbols.begin(), symbols.end(), rva, [](const std::pair<U32, std::string>& a, U32 b) { return a.first < b; });
++        if (s != symbols.end() && s->first == rva) start = true;
++        if (!start && !(eip & 15) && readable(thread->memory, eip - 1, 1)) {
++            U8 before = thread->memory->readb(eip - 1);
++            if (before == 0xCC || before == 0x90 || before == 0xC3) start = true;
++        }
++        U32 group;
++        auto next = groupByAddress.upper_bound(key);
++        if (start) {
++            auto same = groupByAddress.find(key);
++            group = same != groupByAddress.end() ? same->second : newGroup(key, block);
++        } else if (next != groupByAddress.begin() && key - std::prev(next)->first < 0x8000 &&
++                blocks[groupStart[std::prev(next)->second]].instance == instance) {
++            group = std::prev(next)->second;
++        } else group = newGroup(key, block);
++        blocks.push_back({eip, (U32)thread->process->id, instance, group, (U16)std::min<U32>(ops, 65535), (U8)call, (U8)interpreted});
++        counts.push_back(0); totals.push_back(0); secondSeen.push_back(0); sampleN.push_back(0); sampleT.push_back(0);
++    }
++    if (!interpreted) {
++        if (tableIndex >= at.slotCount) {
++            slots.resize(tableIndex + 8192, AtSlot{0, nullptr, 0, 0});
++            at.slots = slots.data(); at.slotCount = (U32)slots.size();
++        }
++        emptySlot(slots[tableIndex]);
++        slots[tableIndex] = {eip, thread->memory, block, 0};
++    }
++    return block;
++}
++
++// ---- the record: small numbers take one byte ----
++static inline void put(U64 v) {
++    while (v >= 128) { out[outUsed++] = (U8)(v | 128); v >>= 7; }
++    out[outUsed++] = (U8)v;
++}
++static bool room(size_t need) {
++    if (outUsed + need < outSize) return true;
++    outFull = true;
++    return false;
++}
++static void writeSecond(double t) {
++    if (!room(16 + blocks.size() * 8)) return;
++    put(2); put((U64)((t - startTime) * 1000));
++    U32 before = 0;
++    for (U32 i = 0; i < blocks.size(); i++) {
++        U32 n = totals[i] - secondSeen[i];
++        if (!n) continue;
++        secondSeen[i] = totals[i];
++        put(i + 1 - before); put(n); before = i + 1;
++    }
++    put(0);
++}
++static void takeCapture(U32 words, double ms, U32 reason) {
++    U32 lost = 0;
++    U32 most = reason == CAPTURE_FREEZE ? 1u << 19 : AT_RING_MASK + 1;
++    if (words > most) { lost = words - most; words = most; }
++    U16* data = (U16*)malloc(words * 2 + 2);
++    if (!data) return;
++    U32 from = at.ringPos - words;
++    for (U32 i = 0; i < words;) {
++        U32 p = (from + i) & AT_RING_MASK, n = std::min(words - i, AT_RING_MASK + 1 - p);
++        memcpy(data + i, at.ring + p, n * 2);
++        i += n;
++    }
++    captures.push_back({frames, reason, words, lost, ms, data});
++}
++static void considerCapture(double ms, double t, bool newCode) {
++    U32 words = at.ringPos - frameRing;
++    if (ms < 250 && t >= nextRegular) { nextRegular = t + regularEvery; takeCapture(words, ms, CAPTURE_REGULAR); return; }
++    U32 reason = ms >= 250 ? CAPTURE_FREEZE : newCode ? CAPTURE_NEWCODE : CAPTURE_SLOW, limit = reason == CAPTURE_SLOW ? 20 : 8, n = 0, least = 0;
++    double leastMs = 1e30;
++    for (U32 i = 0; i < captures.size(); i++) if (captures[i].reason == reason) {
++        n++;
++        if (captures[i].ms < leastMs) { leastMs = captures[i].ms; least = i; }
++    }
++    if (n >= limit) {
++        if (ms <= leastMs) return;
++        free(captures[least].data);
++        captures.erase(captures.begin() + least);
++    }
++    takeCapture(words, ms, reason);
++}
++static U32 collect() { // moves this picture's runs into the totals of the pieces and functions
++    U32 ran = 0;
++    auto add = [&](U32 i, U32 d) { totals[i] += d; groupSum[blocks[i].group] += d; ran += d; };
++    for (U32 k = 0; k < at.touchedCount; k++) {
++        AtSlot& s = at.slots[touched[k]];
++        if (s.count) { add(s.block, s.count); s.count = 0; }
++    }
++    for (U32 i : countTouched) { add(i, counts[i]); counts[i] = 0; }
++    at.touchedCount = 0; countTouched.clear();
++    return ran;
++}
++void atFrameEnd() {
++    if (!at.level) return;
++    if (at.level == 1) { // only the length: one reading per picture
++        double t = clockNow();
++        if (room(32)) { put(1); put(frames); put((U64)((at.frameStart - startTime) * 1000)); put((U64)((t - at.frameStart) * 10000)); put(0); put(0); }
++        frames++; at.frameStart = at.last = t;
++        return;
++    }
++    U32 previous = atSwitch(AT_TRACKER);
++    atCnt[AT_TRACKER]++;
++    double t = at.last, ms = t - at.frameStart;
++    bool newCode = atCnt[AT_TRANSLATE] > 5;
++    U32 ran = collect();
++    // The counting of blocks happens inside the threads' zones: move its measured cost to the tracker.
++    double blockCost = ran * costBlock, threads = 0;
++    for (U32 z = AT_THREAD; z < AT_THREAD + 64; z++) threads += std::max(0.0, atAcc[z]);
++    if (threads > blockCost && blockCost > 0) {
++        for (U32 z = AT_THREAD; z < AT_THREAD + 64; z++) if (atAcc[z] > 0) atAcc[z] -= blockCost * atAcc[z] / threads;
++        atAcc[AT_TRACKER] += blockCost;
++    }
++    atCnt[AT_C_BLOCKS] = ran;
++    atCnt[AT_C_HEAPMB] = (U32)(emscripten_get_heap_size() >> 20);
++    if (room(64 + 14 * 600 + groupSum.size() * 8)) {
++        put(1); put(frames); put((U64)((at.frameStart - startTime) * 1000)); put((U64)(ms * 10000));
++        U32 before = 0;
++        for (U32 z = 0; z < AT_MAX; z++) {
++            U64 time = atAcc[z] > 0 ? (U64)(atAcc[z] * 10000 + 0.5) : 0;
++            if (!time && !atCnt[z]) continue;
++            put(z + 1 - before); put(time); put(atCnt[z]); before = z + 1;
++            atAcc[z] -= time / 10000.0; // what did not fit into 0.1 us, or was below zero, goes into the next picture
++            atCnt[z] = 0;
++        }
++        put(0); before = 0;
++        for (U32 g = 0; g < groupSum.size(); g++) if (groupSum[g]) { put(g + 1 - before); put(groupSum[g]); before = g + 1; groupSum[g] = 0; }
++        put(0);
++    }
++    considerCapture(ms, t, newCode);
++    if (t >= nextSecond) { writeSecond(t); nextSecond = t + 1000; }
++    frames++;
++    at.frameStart = t; frameRing = at.ringPos;
++    if (outFull) at.level = 1;
++    atLeave(previous);
++}
++void atMainLoopEnd(bool idle, U32 waitMs) {
++    if (at.level != 2) return;
++    at.outside = idle ? AT_OUT_SLEEP : AT_OUT_YIELD;
++    atCnt[at.outside]++;
++    dueAt = clockNow() + waitMs;
++}
++
++static void clearNumbers() {
++    memset(atAcc, 0, sizeof(atAcc)); memset(atCnt, 0, sizeof(atCnt));
++}
++extern "C" {
++EMSCRIPTEN_KEEPALIVE int at_start(int level, int megabytes, int every, int regularMs) {
++    at.acc = atAcc; at.cnt = atCnt;
++    if (regularMs > 0) regularEvery = regularMs;
++    outSize = (size_t)megabytes << 20;
++    out = (U8*)malloc(outSize);
++    at.ring = (U16*)malloc((AT_RING_MASK + 1) * 2);
++    if (!out || !at.ring) return 0;
++    sampleEvery = every;
++    nextJs = AT_JS;
++    // What do the tracker's own steps cost on this device?
++    double a = clockNow();
++    for (int i = 0; i < 20000; i++) at.last = clockNow();
++    costClock = (at.last - a) / 20000;
++    at.level = 2; at.cur = at.outside = AT_MAINLOOP;
++    a = clockNow();
++    for (int i = 0; i < 20000; i++) { AtZone z(AT_SCHEDULER); }
++    costSwitch = (clockNow() - a) / 40000;
++    slots.assign(65536, AtSlot{0x1000, nullptr, 0, 0}); at.slots = slots.data(); at.slotCount = 65536;
++    touched.resize(1u << 19); at.touched = touched.data(); at.touchedCount = 0;
++    for (U32 i = 0; i < 65536; i++) slots[i].block = i & 4095;
++    at.sampleLeft = 0x7FFFFFFF;
++    a = clockNow();
++    for (U32 i = 0; i < 2000000; i++) { atBlock(nullptr, nullptr, (i * 37) & 4095, 0x1000, nullptr); atBlockDone(); }
++    costBlock = (clockNow() - a) / 2000000;
++    slots.assign(65536, AtSlot{0, nullptr, 0, 0}); at.slots = slots.data();
++    counts.reserve(65536); countTouched.reserve(65536); at.touchedCount = 0;
++    gapNext = false;
++    clearNumbers();
++    at.level = level; at.cur = at.outside = AT_OUT_START; at.lastBlock = 0;
++    at.sampleLeft = sampleEvery; at.sampleBlock = 0; at.ringPos = frameRing = 0;
++    startTime = at.last = at.frameStart = clockNow();
++    nextRegular = startTime + 3000; nextSecond = startTime + 1000;
++    return 1;
++}
++EMSCRIPTEN_KEEPALIVE void at_js_cost(double ms) { costSwitchJs = ms; }
++EMSCRIPTEN_KEEPALIVE double at_cost(int what) { return what == 0 ? costClock : what == 1 ? costSwitch : what == 2 ? costBlock : costSwitchJs; }
++EMSCRIPTEN_KEEPALIVE int at_new_zone() { return nextJs < AT_GL ? (int)nextJs++ : AT_GL - 1; }
++EMSCRIPTEN_KEEPALIVE int at_enter(int zone) {
++    if (at.level != 2) return -1;
++    U32 previous = at.cur;
++    settle(costSwitchJs);
++    at.cur = zone; atCnt[zone]++;
++    note(at.last);
++    return (int)previous;
++}
++EMSCRIPTEN_KEEPALIVE void at_leave(int previous) {
++    if (at.level != 2 || previous < 0) return;
++    settle(costSwitchJs);
++    at.cur = previous < 4 ? at.outside : previous;
++    note(at.last);
++}
++EMSCRIPTEN_KEEPALIVE void at_mark(const char* text) { // a remark with its time, such as a [freeze] line
++    size_t n = strlen(text);
++    if (!at.level || !room(n + 32)) return;
++    put(3); put((U64)((clockNow() - startTime) * 1000)); put(n);
++    memcpy(out + outUsed, text, n); outUsed += n;
++}
++EMSCRIPTEN_KEEPALIVE int at_stop() {
++    if (at.level == 2) { settle(costSwitch); collect(); writeSecond(at.last); }
++    at.level = 0;
++    char line[400];
++    auto add = [&](const char* text) { names += text; names += '\n'; };
++    snprintf(line, sizeof(line), "I frames %u bytes %u of %u full %d blocks %u groups %u lengthMs %.1f heapMb %u", frames, (U32)outUsed, (U32)outSize, outFull, (U32)blocks.size(), (U32)groupStart.size(), clockNow() - startTime, (U32)(emscripten_get_heap_size() >> 20)); add(line);
++    snprintf(line, sizeof(line), "C clock %.7f switch %.7f block %.8f js %.7f every %u emptyN %u emptyMs %.4f gapN %u gapMs %.4f", costClock, costSwitch, costBlock, costSwitchJs, sampleEvery, emptyN, emptyMs, gapN, gapMs); add(line);
++    // Wine starts every program as "wine" and only then loads it: name a process by the programs loaded in it.
++    for (auto& i : instances) {
++        const std::string& n = modules[i.module].name;
++        size_t dot = n.find(".exe");
++        if (dot != std::string::npos && dot) { std::string& p = processNames[i.pid]; if (p.find(n.substr(0, dot + 4)) == std::string::npos) p = (p == "wine" ? "" : p + " ") + n.substr(0, dot + 4); }
++    }
++    for (auto& p : processNames) if (p.second.size() > 100) p.second.resize(100);
++    for (auto& p : processNames) { snprintf(line, sizeof(line), "P %u %s", p.first, p.second.c_str()); add(line); }
++    for (auto& t : threadNames) { names += "Z " + std::to_string(t.first) + " " + t.second + "\n"; }
++    for (U32 i = 0; i < atGlCount(); i++) if (const char* n = atGlName(i)) { snprintf(line, sizeof(line), "Z %u %s", AT_GL + i, n); add(line); }
++    for (U32 i = 0; i < modules.size(); i++) {
++        names += "M " + std::to_string(i) + " " + modules[i].name + " " + std::to_string(modules[i].size) + " " + modules[i].path + "\n";
++        for (auto& s : modules[i].symbols) { snprintf(line, sizeof(line), "S %x %s", s.first, s.second.c_str()); add(line); }
++    }
++    for (U32 i = 0; i < instances.size(); i++) { snprintf(line, sizeof(line), "N %u %u %x %u", i, instances[i].pid, instances[i].base, instances[i].module); add(line); }
++    for (U32 g : groupStart) { snprintf(line, sizeof(line), "G %u", g); add(line); }
++    for (U32 i = 0; i < blocks.size(); i++) {
++        const Block& b = blocks[i];
++        snprintf(line, sizeof(line), "B %x %u %u %u %u %u %u %.4f", b.address - instances[b.instance].base, b.instance, b.group, b.ops, b.interpreted, totals[i], sampleN[i], sampleT[i]);
++        add(line);
++    }
++    return (int)frames;
++}
++EMSCRIPTEN_KEEPALIVE unsigned at_get(int what) {
++    switch (what) {
++    case 0: return (unsigned)(uintptr_t)names.data();
++    case 1: return (unsigned)names.size();
++    case 2: return (unsigned)(uintptr_t)out;
++    case 3: return (unsigned)outUsed;
++    case 4: return (unsigned)captures.size();
++    case 5: return outFull;
++    case 6: return frames;
++    }
++    return 0;
++}
++EMSCRIPTEN_KEEPALIVE double at_capture(int i, int what) {
++    const Capture& c = captures[i];
++    switch (what) {
++    case 0: return c.frame;
++    case 1: return c.reason;
++    case 2: return c.words;
++    case 3: return c.lost;
++    case 4: return c.ms;
++    }
++    return (double)(uintptr_t)c.data;
++}
++}
++#endif
+diff --git a/source/x11/x11common.cpp b/source/x11/x11common.cpp
+--- a/source/x11/x11common.cpp
++++ b/source/x11/x11common.cpp
+@@ -3385,6 +3385,7 @@
+ }
+ 
+ void callX11(CPU* cpu, U32 index) {
++    AT_ZONE(AT_X11 + (index < 456 ? index : 455));
+     if (index < int9BCallbackSize) {
+         if (int9BCallback[index]) {
+             int9BCallback[index](cpu);

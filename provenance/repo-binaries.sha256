@@ -1,10 +1,12 @@
 # SHA-256  size  file   (files distributed in the AnyTouhou site root; zip members listed for the d3d8 wrapper zips)
-# Generated 2026-12-17 from the release tree (the d3d8wrap-rprof/rhold/rprof2/rlog/rstats.zip lines added 2026-12-21, rsplit.zip 2026-12-22, radapt.zip 2026-12-22, radapt0.zip and rfuse.zip 2026-12-24; the three "lean" engine and cache files 2026-12-25, boxedwine-jit-lean 2026-12-27). Zip members cannot be checked with sha256sum -c; compare them by hand.
+# Generated 2026-12-17 from the release tree (the d3d8wrap-rprof/rhold/rprof2/rlog/rstats.zip lines added 2026-12-21, rsplit.zip 2026-12-22, radapt.zip 2026-12-22, radapt0.zip and rfuse.zip 2026-12-24; the three "lean" engine and cache files 2026-12-25, boxedwine-jit-lean 2026-12-27, boxedwine-jit-legacy-notail-track 2026-12-28). Zip members cannot be checked with sha256sum -c; compare them by hand.
 a6d8c4412b684e40e7b8b466392dddf64475409eb0ca765c24b458140c175768      510725  bg.jpg
 c4f3c294bb8ba38866e3241e5feb67f5a0150d7697ea737ea3db34e23442dc77      326803  boxedwine-jit-lean.js
 b0e115b6d5cac9e1b6a601551203d5d08ef6a9a4cba1f1c70fb72402ba685dd2     4427287  boxedwine-jit-lean.wasm
 6c344b6a36f8b86c8019594c84e755d59ad06399962d1c1d0ef3add92f3fa09d      326919  boxedwine-jit-legacy-notail-lean.js
 b19265308c1268454fd7c9732566a1670d9600fa506315a951cf5285ff691ae9     4333155  boxedwine-jit-legacy-notail-lean.wasm
+d68fdf9530a3e45086a2a1f72c8ecd568971f849bcfa9e2b28b0b83ccf12e47a      327567  boxedwine-jit-legacy-notail-track.js
+f64a45991c04f59b8cd63362ad183ef87c0bebb6ff061448304e8260e312278e     4386024  boxedwine-jit-legacy-notail-track.wasm
 a0ede620ef468b1ee16ac4e524789ce20b09dab3adb9719f74c8281f28cb58c3      313952  boxedwine-jit-legacy-notail-o3.js
 cf9ba10898d169ae64ab21715f3bcba254447f061d1c838fa97192d5c07b1b91     4595943  boxedwine-jit-legacy-notail-o3.wasm
 111c89673d15114b56017ca6673744e59db4c4f1c6f75513c1acb6872425e4d5      326348  boxedwine-jit-legacy-notail-prof.js

@@ -34,6 +34,7 @@
   //   jitkeep=1       with the merged JIT cache, keep the engine's copies of blocks it translates during play (memory + storage), as before 20261216c
   //   lean=1          test switch: use less memory (see LEAN below); added 2026-12-25
   //   jitshare=1      engines jit and jitLegacy also use the merged JIT cache recorded on jitLegacyNoTail (default before 20261216d; off now because it gave rougher frame pacing on Android)
+  //   track=1         full tracker: measures every part of every picture and makes one file at Stop (anytouhou-tracker.js); track=times: only picture lengths
   //   watch=off       switch off the page's own diagnostics (stall watch, [jit] lines, memory report), to see whether they cost any speed
   //   glthread=0      draw Direct3D on the main thread instead of the engine's GL thread
   //   autopilot=1     hide the picture and play by itself (menus, then shooting and moving about) for autominutes=N minutes (default 4) after autowait=N seconds (default 45); for recording the JIT cache without watching
@@ -75,8 +76,8 @@
   //   disableWasmJitForWrittenCode=true   do not JIT code a program writes itself
   // The log also gets a "[memory]" line whenever the memory use changes by 8 MB or more (see startMemoryReporter).
   const PAGE_PARAMS = new URLSearchParams(location.search);
-  const ENGINE_VARIANTS = ['multiThreadedJit', 'multiThreaded', 'jit', 'release', 'jitLegacy', 'jitLegacyNoTail', 'releaseLegacy', 'jitLegacyNoTailO3', 'jitLegacyNoTailProf', 'jitLegacyNoTailLean', 'jitLean'];
-  const LEGACY_VARIANTS = ['jitLegacy', 'jitLegacyNoTail', 'releaseLegacy', 'jitLegacyNoTailO3', 'jitLegacyNoTailProf', 'jitLegacyNoTailLean']; // made with the older exception format
+  const ENGINE_VARIANTS = ['multiThreadedJit', 'multiThreaded', 'jit', 'release', 'jitLegacy', 'jitLegacyNoTail', 'releaseLegacy', 'jitLegacyNoTailO3', 'jitLegacyNoTailProf', 'jitLegacyNoTailLean', 'jitLean', 'jitLegacyNoTailTrack'];
+  const LEGACY_VARIANTS = ['jitLegacy', 'jitLegacyNoTail', 'releaseLegacy', 'jitLegacyNoTailO3', 'jitLegacyNoTailProf', 'jitLegacyNoTailLean', 'jitLegacyNoTailTrack']; // made with the older exception format
   // Which WebAssembly exception format this browser understands. These are two tiny modules that
   // only validate where the format is known: one returns an exnref value (Chrome/Edge 137+, Firefox
   // 131+, Safari 18.4+), the other uses the older try block (Chrome 95+, Firefox 100+, Safari 15.2+).
@@ -94,8 +95,12 @@
   // makes the browser drop unused memory (tidyMemory), and the engine is replaced by a build that makes smaller JIT code
   // (engine-patches/0002, with its own merged cache). Added 2026-12-25; the music, tidying and the smaller engine for
   // Android and computers (jitLean) 2026-12-27.
-  const LEAN = PAGE_PARAMS.get('lean') === '1';
+  // ?track=1 or ?track=times: the full tracker (anytouhou-tracker.js). It has its own engine build, which is the iPad's lean one
+  // plus measuring points, so it always comes with ?lean=1. The log then keeps every line. Added 2026-12-28.
+  const TRACK = !!window.AnyTouhouTracker;
+  const LEAN = TRACK || PAGE_PARAMS.get('lean') === '1';
   if (LEAN) VARIANT = { jit: 'jitLean', jitLegacy: 'jitLegacyNoTailLean', jitLegacyNoTail: 'jitLegacyNoTailLean' }[VARIANT] || VARIANT;
+  if (TRACK) VARIANT = 'jitLegacyNoTailTrack';
   // Flat file names, so every file can be uploaded without folders.
   const IS_TOUCH_APPLE = /iPad|iPhone|iPod|Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1; // iPads report as Macintosh
   // Devices where every megabyte counts: Apple touch devices, and anything that says it has 4 GB or less
@@ -139,7 +144,7 @@
     'front.anm', 'music01.anm', 'music02.anm', 'replay00.anm', 'result01.anm', 'text.anm',
     'title01.anm', 'title01s.anm', 'title04.anm', 'title04s.anm',
   ];
-  const BUILD_ID = '20261228c';
+  const BUILD_ID = '20261228d';
 
   // Fetches one file of the site as bytes; null when it is not there.
   async function fetchSiteBytes(url) {
@@ -185,7 +190,7 @@
   }
   const D3D8WRAP_ZIP = D3D8WRAP ? `d3d8wrap-${BREAKS ? 'breaks' : D3D8WRAP}.zip` : ''; // overlay: C:/webgl/d3d8.dll (the wrapper), d3d8_real.dll (the original) and C:/d3d8wrap.cfg
   if (AUTOPILOT) document.documentElement.classList.add('blind');
-  const ENGINE_BASE = { multiThreadedJit: 'boxedwine', jitLegacy: 'boxedwine-jit-legacy', jitLegacyNoTail: 'boxedwine-jit-legacy-notail', releaseLegacy: 'boxedwine-release-legacy', jitLegacyNoTailO3: 'boxedwine-jit-legacy-notail-o3', jitLegacyNoTailProf: 'boxedwine-jit-legacy-notail-prof', jitLegacyNoTailLean: 'boxedwine-jit-legacy-notail-lean', jitLean: 'boxedwine-jit-lean' }[VARIANT] || `boxedwine-${VARIANT}`;
+  const ENGINE_BASE = { multiThreadedJit: 'boxedwine', jitLegacy: 'boxedwine-jit-legacy', jitLegacyNoTail: 'boxedwine-jit-legacy-notail', releaseLegacy: 'boxedwine-release-legacy', jitLegacyNoTailO3: 'boxedwine-jit-legacy-notail-o3', jitLegacyNoTailProf: 'boxedwine-jit-legacy-notail-prof', jitLegacyNoTailLean: 'boxedwine-jit-legacy-notail-lean', jitLean: 'boxedwine-jit-lean', jitLegacyNoTailTrack: 'boxedwine-jit-legacy-notail-track' }[VARIANT] || `boxedwine-${VARIANT}`;
   // The engine's JavaScript glue carries AnyTouhou patches (shared JIT cache groups, 20261216c), so it is fetched per build.
   const ENGINE_JS = `${ENGINE_BASE}.js?v=${BUILD_ID}`;
   // Each engine build gets its own JIT cache file; the page asks for that one first (see the fetch hook).
@@ -193,7 +198,8 @@
   // jitLegacyNoTail so far). The page checks nothing about whether they fit, so try it on a spare run first.
   // jitLean and jitLegacyNoTailLean generate the same blocks (only the engine's own code differs), so with ?jitshare=1
   // jitLean uses the other one's file. Not by default: 4.6 ms per frame with it, 4.0 without (Chrome 158, 3 runs each).
-  const JIT_FILE_VARIANT = ENGINE_VARIANTS.includes(PAGE_PARAMS.get('jitfrom')) ? PAGE_PARAMS.get('jitfrom') : VARIANT === 'jitLean' && PAGE_PARAMS.get('jitshare') === '1' ? 'jitLegacyNoTailLean' : VARIANT;
+  const JIT_FILE_VARIANT = ENGINE_VARIANTS.includes(PAGE_PARAMS.get('jitfrom')) ? PAGE_PARAMS.get('jitfrom') : VARIANT === 'jitLean' && PAGE_PARAMS.get('jitshare') === '1' ? 'jitLegacyNoTailLean' : VARIANT === 'jitLegacyNoTailTrack' ? 'jitLegacyNoTailLean' : VARIANT;
+  const JIT_STORE_VARIANT = TRACK ? 'jitLegacyNoTailLean' : VARIANT; // the tracker build runs the lean build's stored blocks
   const SHARED_CACHE_SOURCE = 'jitLegacyNoTail'; // the engine build the merged caches were recorded on
   // Builds that use those caches as well. jitLegacyNoTailO3 makes the same kind of code (no tail calls), so it always
   // does. jit and jitLegacy only with ?jitshare=1: they make faster tail-call code themselves, and on a Galaxy S25 FE
@@ -318,7 +324,7 @@
   const LAZY_JIT_MAX = PAGE_PARAMS.get('jitmax') === 'all' ? Infinity : (Number(PAGE_PARAMS.get('jitmax')) > 0 ? Math.floor(Number(PAGE_PARAMS.get('jitmax'))) : 2000);
   const LAZY_JIT_FORMAT = 2;              // stored index layout; a different number means unpack again
   const LAZY_JIT_BATCH = 48;              // blocks inflated at the same time while unpacking
-  const LAZY_JIT_VARIANTS = ['jit', 'jitLegacy', 'jitLegacyNoTail', 'jitLegacyNoTailO3', 'jitLegacyNoTailLean', 'jitLean']; // single-thread builds; the others register blocks natively
+  const LAZY_JIT_VARIANTS = ['jit', 'jitLegacy', 'jitLegacyNoTail', 'jitLegacyNoTailO3', 'jitLegacyNoTailLean', 'jitLean', 'jitLegacyNoTailTrack']; // single-thread builds; the others register blocks natively
   const JIT_NAME = /^(v\d+-[0-9a-f]+-[0-9a-f]+)\.wasm$/;
   const lazyJit = {
     mode: ['eager', 'off', 'reload', 'flat'].includes(PAGE_PARAMS.get('jitcache')) ? PAGE_PARAMS.get('jitcache') : (VARIANT === 'jitLegacyNoTailProf' ? 'off' : 'lazy'),
@@ -551,7 +557,7 @@
 
   async function lazyJitLoadStored(db, file) {
     const info = await lazyJitTx(db, ['meta'], 'readonly', (meta) => meta.get('info'));
-    if (!info || info.complete !== true || info.format !== LAZY_JIT_FORMAT || info.stamp !== file.stamp || info.variant !== VARIANT) return null;
+    if (!info || info.complete !== true || info.format !== LAZY_JIT_FORMAT || info.stamp !== file.stamp || info.variant !== JIT_STORE_VARIANT) return null;
     const packs = await lazyJitTx(db, ['packs'], 'readonly', (store) => store.getAll());
     if (packs.length !== info.packs || packs.reduce((sum, blob) => sum + blob.size, 0) !== info.bytes) return null;
     const text = await lazyJitTx(db, ['meta'], 'readonly', (meta) => meta.get('index'));
@@ -609,7 +615,7 @@
       if (percent >= shown + 10) { shown = percent; setStatus(`Unpacking the JIT cache into browser storage: ${percent}%`); }
     }
     await flush();
-    await lazyJitTx(db, ['meta'], 'readwrite', (meta) => { meta.put(JSON.stringify(index), 'index'); return meta.put({ complete: true, format: LAZY_JIT_FORMAT, stamp: file.stamp, variant: VARIANT, packs: packCount, bytes: offset, blocks: index.length, savedAt: new Date().toISOString() }, 'info'); });
+    await lazyJitTx(db, ['meta'], 'readwrite', (meta) => { meta.put(JSON.stringify(index), 'index'); return meta.put({ complete: true, format: LAZY_JIT_FORMAT, stamp: file.stamp, variant: JIT_STORE_VARIANT, packs: packCount, bytes: offset, blocks: index.length, savedAt: new Date().toISOString() }, 'info'); });
     log(`JIT cache: unpacked ${index.length} blocks (${(offset / 1048576).toFixed(1)} MB) into ${packCount} stored packs in ${Math.round(performance.now() - started)} ms`, 'jit');
     return lazyJitLoadStored(db, file);
   }
@@ -969,7 +975,7 @@
       if (ms >= 15) {
         this.recent.push({ at: performance.now(), name, ms });
         if (this.recent.length > 60) this.recent.splice(0, 30);
-        if (ms >= 100 && this.shown < 300) { this.shown++; log(`${name} took ${ms.toFixed(0)} ms on the page's main thread`, 'stall'); }
+        if (ms >= 100 && (TRACK || this.shown < 300)) { this.shown++; log(`${name} took ${ms.toFixed(0)} ms on the page's main thread`, 'stall'); }
       }
     },
     jobsSince(t) {
@@ -1029,7 +1035,7 @@
           const kind = timerLate >= gap * 0.6 ? 'the page\'s code was blocked the whole time (engine or page work, or Safari paused the page)'
             : timerLate >= 100 ? 'the page\'s code was blocked part of the time'
               : 'the page\'s timers kept running, so only drawing/compositing was held up';
-          if (sw.count <= 400) log(`no frame drawn for ${gap.toFixed(0)} ms; 50 ms timer was up to ${timerLate.toFixed(0)} ms late; ${kind}; site jobs in that time: ${jobs || 'none over 15 ms'}${jitSince(lastRaf) === null ? '' : `; new blocks translated in that time: ${jitSince(lastRaf)}`}`, 'stall');
+          if (TRACK || sw.count <= 400) log(`no frame drawn for ${gap.toFixed(0)} ms; 50 ms timer was up to ${timerLate.toFixed(0)} ms late; ${kind}; site jobs in that time: ${jobs || 'none over 15 ms'}${jitSince(lastRaf) === null ? '' : `; new blocks translated in that time: ${jitSince(lastRaf)}`}`, 'stall');
         }
         lateMax = 0;
       }
@@ -1096,7 +1102,7 @@
         const gap = now - last;
         if (gap >= 250) {
           freezes++; frozenMs += gap; longest = Math.max(longest, gap);
-          if (++lines <= 400) log(`no new game picture for ${Math.round(gap)} ms; in that time: ${why(before)}`, 'freeze');
+          if (++lines <= 400 || TRACK) log(`no new game picture for ${Math.round(gap)} ms; in that time: ${why(before)}`, 'freeze');
         } else if (gap >= 100) slow++;
       }
       last = now; told = false; before = counters();
@@ -1129,7 +1135,7 @@
     const stamp = `${two(now.getHours())}:${two(now.getMinutes())}:${two(now.getSeconds())}.`
       + String(now.getMilliseconds()).padStart(3, '0');
     let text = describe(message);
-    const maxLine = text.includes('[WASM JIT profile]') ? 30000 : 4000; // the engine's counter lines are long on purpose
+    const maxLine = TRACK ? Infinity : text.includes('[WASM JIT profile]') ? 30000 : 4000; // the engine's counter lines are long on purpose
     if (text.length > maxLine) text = `${text.slice(0, maxLine)} …(line shortened)`;
     if (category === 'console.log' && text.startsWith('[WASM JIT batching]')) noteJitLine(text);
     if (GLSTATS && category === 'engine' && text.includes('[MIPS]')) glStatsMipsLine(text);
@@ -1137,7 +1143,7 @@
     // run out of the log. Identical engine lines (and register dumps) stop being logged after a
     // few copies.
     // [d3d8wrap] report lines repeat with the same values on purpose (a few per 5 s), so they are always kept.
-    if (!BREAKS && (category === 'engine' || category === 'engine-err' || category === 'console.error') && !text.includes('[d3d8wrap]')) {
+    if (!BREAKS && !TRACK && (category === 'engine' || category === 'engine-err' || category === 'console.error') && !text.includes('[d3d8wrap]')) {
       const key = /^[0-9A-F]{8} EAX=/.test(text) ? 'register dump' : text;
       const count = (repeats.get(key) || 0) + 1;
       repeats.set(key, count);
@@ -1152,8 +1158,9 @@
     }
     const line = `${stamp} [${category}] ${text}`;
     entries.push(line);
+    if (TRACK) window.AnyTouhouTracker.mark(`[${category}] ${text}`);
     // Trimmed in batches: removing one old line at a time is slow. The first LOG_HEAD lines stay.
-    if (!BREAKS && entries.length > LOG_MAX + 2000) {
+    if (!BREAKS && !TRACK && entries.length > LOG_MAX + 2000) {
       appendFullLog(); // store them before they are trimmed from memory
       const drop = entries.length - LOG_MAX;
       entries.splice(LOG_HEAD, drop, `──────── ${drop} older lines left out here ────────`);
@@ -1605,7 +1612,7 @@
     }
     navigator.serviceWorker?.addEventListener('controllerchange', () => log('Service worker changed', 'page'));
 
-    log('Build 20261228c (Boxedwine 26R2, Wine 11 image)', 'env');
+    log('Build 20261228d (Boxedwine 26R2, Wine 11 image)', 'env');
     if (D3D8WRAP_IGNORED) log(`?d3d8wrap=${D3D8WRAP_IGNORED} is not known in this build (known: merge, adaptive, drop, skip4, rprof, rhold, rprof2, rlog, rstats, rsplit, radapt, radapt0, rfuse, off); the default wrapper (${D3D8WRAP}) is used instead.`, 'env');
     log(`Browser: ${navigator.userAgent}`, 'env');
     log(`Device: memory class ${LOW_MEMORY_DEVICE ? 'low' : 'normal'}, deviceMemory ${DEVICE_MEMORY_GB ? `${DEVICE_MEMORY_GB} GB` : 'not given'}, pointer ${COARSE_POINTER ? 'coarse (touch)' : 'fine (mouse)'}, fullscreen ${document.fullscreenEnabled ? 'yes' : 'no'}, wake lock ${navigator.wakeLock ? 'yes' : 'no'}, cache files for engine ${JIT_FILE_VARIANT}`, 'env');
@@ -3595,6 +3602,7 @@
       $('exe-picker').hidden = true;
       $('fullscreen').disabled = false;
       log(`Running ${$('exe').value}; resolution ${$('resolution').value}, sound ${$('sound').checked}, Japanese locale ${$('japanese').checked}`);
+      if (TRACK) window.AnyTouhouTracker.start();
       execute(asciiProgram($('exe').value));
       $('custom').disabled = true;
       running = true;
@@ -3633,8 +3641,36 @@
         }
       }
     }
+    if (TRACK && window.AnyTouhouTracker.running && await offerTrackerFile()) return;
     started = false; // skips the leave-page warning
     location.reload();
+  }
+
+  // Tracker runs only: the record is in this page's memory, so the page must not reload before the file is saved.
+  async function offerTrackerFile() {
+    try {
+      const file = await window.AnyTouhouTracker.finish(entries.join('\n'), `Build ${BUILD_ID}, engine ${VARIANT}, ${navigator.userAgent}\nPage ${location.search}, program ${$('exe').value}`, (text) => setStatus(text));
+      if (!file) return false;
+      const button = $('track-save');
+      button.hidden = false; button.disabled = false;
+      button.textContent = `Save tracker file (${(file.blob.size / 1048576).toFixed(1)} MB)`;
+      const parts = [file, ...(file.extra ? [file.extra] : [])]; // a very long run makes two files, saved one after the other
+      button.onclick = () => {
+        const part = parts.length > 1 ? parts.shift() : parts[0];
+        saveFile(part.blob, part.name);
+        if (part !== parts[0]) { button.textContent = `Save the second file (${(parts[0].blob.size / 1048576).toFixed(1)} MB)`; setStatus('Saved. There is a second file: press the button again.'); }
+        else setStatus('When the file is saved, press "Stop and reload" once more.');
+      };
+      log(`Tracker file ready: ${file.name}, ${file.blob.size} bytes`, 'track');
+      setStatus('The tracker file is ready. Press "Save tracker file" first, then "Stop and reload" once more.');
+      $('stop').disabled = false;
+      return true;
+    } catch (error) {
+      log(`Making the tracker file failed: ${error.stack || error}`, 'track');
+      setStatus(`The tracker file could not be made: ${error.message || error}. The log says more.`, true);
+      $('stop').disabled = false;
+      return true;
+    }
   }
 
   // ---------- Refresh site files ----------

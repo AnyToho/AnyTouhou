@@ -12,6 +12,7 @@
   <link rel="stylesheet" href="styles.css?v=20261216c">
   <!-- Order matters. app.js injects boxedwine.js when you press Launch. -->
   <script src="anytouhou-perfprobe.js?v=2"></script>
+  <script>if (/[?&]track=/.test(location.search)) document.write('<script src="anytouhou-tracker.js?v=20261228d"><\/script>');</script>
   <script src="fsfs.js?v=20261209x" defer></script>
   <script src="boxedwine-shell.js?v=20261209x" defer></script>
   <script src="archive.js?v=20261210d" defer></script>
@@ -20,7 +21,7 @@
   <script src="games.js?v=20261216c" defer></script>
   <script src="storage.js?v=20261209x" defer></script>
   <script src="installer.js?v=20261227b" defer></script>
-  <script src="app.js?v=20261228c" defer></script>
+  <script src="app.js?v=20261228d" defer></script>
 </head>
 <body>
   <header>
@@ -70,6 +71,7 @@
       <div class="actions">
         <button id="launch" type="submit" class="primary">Launch</button>
         <button id="stop" type="button" disabled>Stop and reload</button>
+        <button id="track-save" type="button" hidden>Save tracker file</button>
         <button id="jit-save" type="button" hidden>Save Wine-only JIT cache</button>
       </div>
     </form>
