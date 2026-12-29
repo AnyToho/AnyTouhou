@@ -3264,6 +3264,27 @@
     showOverlay();
   }
 
+  // ---------- First visit ----------
+
+  // coi-serviceworker.js reloads the page once, as soon as its service worker starts to install. On a busy device the
+  // worker is not in charge yet when the page comes back, and coi-serviceworker.js then does not try again, so the page
+  // stayed at "Setting up the page" for good. This waits until the worker is ready and reloads again, 3 times at most.
+  const SETUP_TRIES_KEY = 'anytouhou-setup-tries';
+  async function finishFirstVisit() {
+    if (!window.isSecureContext || !navigator.serviceWorker) return;
+    const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+    await Promise.race([navigator.serviceWorker.ready, pause(6000)]);
+    await pause(1500); // coi-serviceworker.js's own reload goes first
+    if (window.crossOriginIsolated || started || selection) return; // never throw away a chosen file
+    let tries = 0;
+    try {
+      tries = Number(sessionStorage.getItem(SETUP_TRIES_KEY)) || 0;
+      sessionStorage.setItem(SETUP_TRIES_KEY, String(tries + 1));
+    } catch { return; } // without the counter it could reload for ever
+    if (tries < 3) location.reload();
+    else showBase(0, 'The page could not be set up. Close other tabs of this site and reload; avoid private browsing.');
+  }
+
   // ---------- Launch, run, stop ----------
 
 
@@ -4088,8 +4109,9 @@
     setupTouch();
     // On a first visit the service worker reloads the page straight away, which would
     // cut this download short. Launch starts it later if it did not start here.
+    if (window.crossOriginIsolated) { try { sessionStorage.removeItem(SETUP_TRIES_KEY); } catch { /* ignore */ } }
     if (window.crossOriginIsolated) tidyMemory('at page start (the page before this one)').finally(() => { if (!baseImage) startBaseImage(); });
-    else showBase(0, 'Setting up the page. It reloads once on the first visit.');
+    else { showBase(0, 'Setting up the page. It reloads once on the first visit.'); finishFirstVisit(); }
     $('base-reload').addEventListener('click', () => startBaseImage(true));
     $('refresh-files').addEventListener('click', refreshSiteFiles);
     $('custom').addEventListener('change', selectProgram);
