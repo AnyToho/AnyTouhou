@@ -71,7 +71,7 @@
   //                   per-vertex colour when that is exact (see d3d8wrap.c); merge0: without moving the factor into vertices; merge2d: without the 3D part
   //   skipFrameFPS=N  the engine's own frame-skip option (0 to 50)
   //   audioFreq=22050 sound mix rate in Hz (the shell accepts 11025 or 22050; with ?sound=new also 44100, which is the default there)
-  //   sound=new       test switch: better and cheaper sound (see SOUND below); sound=dll: only the new dsound.dll, on the engine without the helper. Added 2026-12-28
+  //   sound=old       the sound and engine from before 2026-12-29 (add lean=1 for old sound with less memory). sound=new is the default (see SOUND below); sound=dll: only the new dsound.dll, on the engine without the helper
   //   cpu=p2|p3       report an older Pentium II or III instead of the default CPU
   //   wasmModuleBroker=0   turn off the engine's JIT module broker
   //   safe-memory=true     the engine's slower, safer memory mode
@@ -104,7 +104,13 @@
   // does the rest), an engine build that can do it in native code (engine-patches/0004), 44,100 Hz instead of 11,025, and
   // the browser's sound output is started by the tap on Run instead of the first touch in the game. The engine build is
   // the lean one plus that patch, so it comes with ?lean=1. Added 2026-12-28.
-  const SOUND = ['new', 'dll'].includes(PAGE_PARAMS.get('sound')) ? PAGE_PARAMS.get('sound') : '';
+  // The default since build 20261229b. ?sound=old goes back. An engine picked by hand (?engine=), the tracker and cache
+  // recording keep the old sound unless ?sound=new is given, so they still run exactly the engine they ask for.
+  const SOUND = (() => {
+    const value = PAGE_PARAMS.get('sound');
+    if (value === 'new' || value === 'dll') return value;
+    return value === 'old' || TRACK || PAGE_PARAMS.has('engine') || PAGE_PARAMS.get('record') === '1' ? '' : 'new';
+  })();
   const SOUND_ZIP = SOUND ? 'dsound-fix.zip' : '';
   const LEAN = TRACK || SOUND !== '' || PAGE_PARAMS.get('lean') === '1';
   if (LEAN) VARIANT = { jit: 'jitLean', jitLegacy: 'jitLegacyNoTailLean', jitLegacyNoTail: 'jitLegacyNoTailLean' }[VARIANT] || VARIANT;
@@ -155,7 +161,7 @@
     'front.anm', 'music01.anm', 'music02.anm', 'replay00.anm', 'result01.anm', 'text.anm',
     'title01.anm', 'title01s.anm', 'title04.anm', 'title04s.anm',
   ];
-  const BUILD_ID = '20261229a';
+  const BUILD_ID = '20261229b';
 
   // Fetches one file of the site as bytes; null when it is not there.
   async function fetchSiteBytes(url) {
@@ -1644,7 +1650,7 @@
     }
     navigator.serviceWorker?.addEventListener('controllerchange', () => log('Service worker changed', 'page'));
 
-    log('Build 20261229a (Boxedwine 26R2, Wine 11 image)', 'env');
+    log('Build 20261229b (Boxedwine 26R2, Wine 11 image)', 'env');
     if (STREAM) {
       const credit = document.createElement('p');
       credit.id = 'patch-credit';
@@ -1652,7 +1658,7 @@
       document.querySelector('footer').append(credit);
     }
     else if (PAGE_PARAMS.has('patch')) log(ENGLISH ? `?patch=${PAGE_PARAMS.get('patch')} is not known in this build (known: stream); the English patch comes from this site.` : 'English is off (?english=0), so ?patch= does nothing.', 'english');
-    if (PAGE_PARAMS.get('sound') && !SOUND) log(`?sound=${PAGE_PARAMS.get('sound')} is not known in this build (known: new, dll); the normal sound is used instead.`, 'env');
+    if (PAGE_PARAMS.get('sound') && !['new', 'dll', 'old'].includes(PAGE_PARAMS.get('sound'))) log(`?sound=${PAGE_PARAMS.get('sound')} is not known in this build (known: new, dll, old); the normal sound is used instead.`, 'env');
     if (D3D8WRAP_IGNORED) log(`?d3d8wrap=${D3D8WRAP_IGNORED} is not known in this build (known: merge, adaptive, drop, skip4, rprof, rhold, rprof2, rlog, rstats, rsplit, radapt, radapt0, rfuse, off); the default wrapper (${D3D8WRAP}) is used instead.`, 'env');
     log(`Browser: ${navigator.userAgent}`, 'env');
     log(`Device: memory class ${LOW_MEMORY_DEVICE ? 'low' : 'normal'}, deviceMemory ${DEVICE_MEMORY_GB ? `${DEVICE_MEMORY_GB} GB` : 'not given'}, pointer ${COARSE_POINTER ? 'coarse (touch)' : 'fine (mouse)'}, fullscreen ${document.fullscreenEnabled ? 'yes' : 'no'}, wake lock ${navigator.wakeLock ? 'yes' : 'no'}, cache files for engine ${JIT_FILE_VARIANT}`, 'env');
@@ -1996,7 +2002,7 @@
     }
     if (SOUND_ZIP) {
       const response = await fetch(SOUND_ZIP, { method: 'HEAD', cache: 'no-cache' }).catch(() => null);
-      if (!response?.ok) throw new Error(`sound=${SOUND} needs ${SOUND_ZIP} next to index.html (not found). Remove sound=${SOUND} from the address to start without it.`);
+      if (!response?.ok) throw new Error(`${SOUND_ZIP} was not found next to index.html. Add ?sound=old to the address to start without it.`);
     }
     if (D3D8WRAP_ZIP) {
       const response = await fetch(D3D8WRAP_ZIP, { method: 'HEAD', cache: 'no-cache' }).catch(() => null);

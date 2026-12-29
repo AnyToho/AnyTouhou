@@ -57,10 +57,10 @@ source is described below and above.
   `wine11_dsound_sse_resampler.patch` and `wine11_dsound_primary_owner.patch` (in `source-mirror/`), and our
   `dsound-fix/0001-dsound-silence-and-native-mixing.patch`. `dsound-fix/dsound-build.yml` has every build step. Built without
   our patch, the same steps give the image's own `dsound.dll.so` except for the builder's folder name in three texts.
-  `dsound-fix/test/` compares the changed mixer with the original one. Used only with `?sound=new` or `?sound=dll`, added 2026-12-28.
+  `dsound-fix/test/` compares the changed mixer with the original one. Added 2026-12-28; the default since 2026-12-29.
 - **`anytouhou-midi.wasm`** is built by `midi/build.sh` from `midi/anytouhou-midi.c` (ours) and `midi/tsf.h` (TinySoundFont,
   unchanged). **`TimGM6mb.sf2`** is the unchanged instrument file of the Debian/Ubuntu package `timgm6mb-soundfont`; a SoundFont
-  is its own editable form, so there is no other source. Used only with `?sound=new`, added 2026-12-28.
+  is its own editable form, so there is no other source. Added 2026-12-28; the default since 2026-12-29.
 - **`d3d8wrap/`** is the source of the proxy Direct3D 8 library (see its README).
   **`d3d8adaptive/`** (with `build-b/` and `build-d/`) and **`d3d8breaks/`** hold the source of the add-on libraries, with build scripts.
 - **Everything else** (the page, installer, archive reader, thcrap code) is plain source and needs no build.
