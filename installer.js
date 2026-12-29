@@ -104,7 +104,7 @@
 
   // ---------- Another copy of an installed game ----------
 
-  const SAVE_FILE = /(^|\/)(score[^/]*\.dat|[^/]+\.rpy|[^/]+\.cfg)$/i;
+  const { SAVE_FILE } = Dock.games;
   const PROGRAM_FILE = /\.(exe|dll|bat)$/i;
 
   // True when the installed copy holds exactly these files and none of its stored pieces is missing.
@@ -128,12 +128,15 @@
   // Copies what the game saved in `from` to the new, not yet current install `to`, and reads it back.
   // Throws if anything cannot be copied, so the old copy is never removed with saves still in it.
   async function carrySaves(library, from, to, onMessage) {
-    const oldRoot = Dock.games.identify(from.files).root;
-    const newRoot = Dock.games.identify(to.files).root;
+    const newRoots = Dock.games.identify(to.files).roots;
+    const pairs = Object.entries(Dock.games.identify(from.files).roots) // [old folder, new folder] of each game
+      .filter(([game]) => game in newRoots).map(([game, root]) => [root, newRoots[game]])
+      .sort((a, b) => b[0].length - a[0].length);
     const move = (path) => { // the two copies may sit in differently named folders
-      if (oldRoot && path !== oldRoot && !path.startsWith(`${oldRoot}/`)) return path;
-      const rest = oldRoot ? path.slice(oldRoot.length + 1) : path;
-      return [newRoot, rest].filter(Boolean).join('/');
+      const pair = pairs.find(([oldRoot]) => !oldRoot || path === oldRoot || path.startsWith(`${oldRoot}/`));
+      if (!pair) return path;
+      const rest = pair[0] ? path.slice(pair[0].length + 1) : path;
+      return [pair[1], rest].filter(Boolean).join('/');
     };
     const sameName = new Map([...to.files.map((file) => file.path), ...to.dirs].map((path) => [path.toLowerCase(), path]));
     const target = (path) => { const moved = move(path); return sameName.get(moved.toLowerCase()) || moved; };

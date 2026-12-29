@@ -1780,7 +1780,7 @@
       const playing = savedGames.find((saved) => saved.library === library);
       if (playing) $('saved-name').textContent = `Last played: ${playing.title}`;
       $('saved-games').hidden = savedGames.length < 2;
-      $('saved-game').replaceChildren(...savedGames.map((saved) => new Option(saved.title, saved.library.name)));
+      $('saved-game').replaceChildren(...savedGames.map((saved) => new Option(saved.label || saved.title, saved.library.name)));
       $('saved-game').value = library.name;
     }
     $('clear-save').disabled = started || (savedGame === null && !leftovers);
@@ -2155,16 +2155,28 @@
       const current = await each.current();
       if (!current) continue;
       const { id, title } = Dock.games.identify(current.files);
-      found.push({ library: each, id, title: title || current.name, name: current.name, manifest: current });
+      const saves = (await each.changePaths(current.id)).filter((path) => Dock.games.SAVE_FILE.test(path)).length;
+      found.push({ library: each, id, title: title || current.name, name: current.name, manifest: current, saves });
     }
-    // Newest first, so if one game is there twice the later copy is used.
-    return found.sort((a, b) => String(b.manifest.createdAt).localeCompare(String(a.manifest.createdAt)));
+    for (const saved of found) { // the same game twice: see pickSaved
+      if (found.some((other) => other !== saved && other.id === saved.id)) saved.label = `${saved.title} (installed ${String(saved.manifest.createdAt).slice(0, 16).replace('T', ' ')})`;
+    }
+    return found.sort((a, b) => String(b.manifest.createdAt).localeCompare(String(a.manifest.createdAt))); // newest first
+  }
+
+  // One game can be here twice, when it was also installed on a page without ?games=many. The copy with the
+  // most saves is used, then the one played last, then the newest. The other one stays and can be chosen in the list.
+  function pickSaved(games, id) {
+    let last = null;
+    try { last = localStorage.getItem(ACTIVE_KEY); } catch { /* ignore */ }
+    return games.filter((saved) => saved.id === id)
+      .sort((a, b) => b.saves - a.saves || (b.library.name === last) - (a.library.name === last))[0];
   }
 
   // Finds the place of the game these files are: where it is installed already, or a library of its own.
   async function chooseLibrary(files) {
     const { id } = Dock.games.identify(files);
-    const same = (await findSavedGames()).find((saved) => saved.id === id);
+    const same = pickSaved(await findSavedGames(), id);
     if (same) {
       let damaged = null;
       try { damaged = localStorage.getItem(REPAIR_KEY); } catch { /* ignore */ }
@@ -2172,7 +2184,8 @@
     }
     const name = SLOT_PREFIX + id;
     writeSlots([...readSlots(), name]);
-    return { library: libraryNamed(name), existing: null, repair: false };
+    // Looked at once more by its name: a browser that cannot list databases may have lost the remembered names.
+    return { library: libraryNamed(name), existing: await libraryNamed(name).current(), repair: false };
   }
 
   // Says right after choosing which game it is and whether it has saves here.
@@ -2182,7 +2195,7 @@
       await startup;
       const found = Dock.games.detect(archive.files);
       const { id, title } = Dock.games.identify(archive.files);
-      const same = (await findSavedGames()).find((saved) => saved.id === id);
+      const same = pickSaved(await findSavedGames(), id);
       if (selection !== next || started) return;
       const name = title || next.name;
       const text = same ? `${name}: already on this device. Press Launch to play with your saved scores and replays.`
@@ -2305,7 +2318,8 @@
         savedGames = await findSavedGames();
         let wanted = null;
         try { wanted = localStorage.getItem(ACTIVE_KEY); } catch { /* ignore */ }
-        library = (savedGames.find((saved) => saved.library.name === wanted) || savedGames[0])?.library || libraryNamed(HOME_LIBRARY);
+        const last = savedGames.find((saved) => saved.library.name === wanted) || savedGames[0];
+        library = (last && !last.saves ? pickSaved(savedGames, last.id) : last)?.library || libraryNamed(HOME_LIBRARY);
       }
       const current = await library.current();
       if (current) {
@@ -2394,8 +2408,13 @@
 
   // Installs the chosen files, or converts a game saved by the previous version.
   // The emulator is not loaded while this runs.
-  async function runInstall() {
-    const source = selection;
+  async function runInstall(source = selection) {
+    // A game saved by the first version of this site: with one game at a time, installing another replaced it.
+    // Now it is brought over first, so that it stays next to the new one.
+    if (MANY_GAMES && source && !savedGames.length && await Dock.storage.hasLegacySave()) {
+      await runInstall(null);
+      savedGames = await findSavedGames();
+    }
     let legacy = null;
     let target = null; // ?games=many: the library this game went to
     let name = source?.name;
@@ -2454,6 +2473,35 @@
     }
   }
 
+  // Games from about Touhou 12.5 on keep their scores in the Wine drive, in AppData\Roaming\ShanghaiAlice\<game>.
+  // That drive is shared, so clearing one game removes only its folder there.
+  async function forgetAppData(id) {
+    if (!/^th\d/.test(id) || (await findSavedGames()).some((saved) => saved.id === id)) return;
+    const folders = new RegExp(`/ShanghaiAlice/(${id.replaceAll('+', '|')})(/|$)`, 'i');
+    let missing = false;
+    const db = await new Promise((resolve, reject) => {
+      const request = indexedDB.open(WINE_ROOT);
+      request.onupgradeneeded = () => { missing = true; request.transaction.abort(); };
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => (missing ? resolve(null) : reject(request.error));
+    });
+    if (!db) return;
+    try {
+      if (!db.objectStoreNames.contains('FILE_DATA')) return;
+      await new Promise((resolve, reject) => {
+        const tx = db.transaction('FILE_DATA', 'readwrite');
+        const store = tx.objectStore('FILE_DATA');
+        store.getAllKeys().onsuccess = (event) => {
+          const keys = event.target.result.filter((key) => folders.test(key));
+          for (const key of keys) store.delete(key);
+          if (keys.length) log(`Removed ${keys.length} saved file(s) and folder(s) of ${id} from the Wine drive.`, 'storage');
+        };
+        tx.oncomplete = resolve;
+        tx.onabort = () => reject(tx.error);
+      });
+    } finally { db.close(); }
+  }
+
   // Only available before Launch, while the engine does not have the drives open.
   async function clearSavedGame() {
     if (started) return;
@@ -2467,8 +2515,10 @@
     try {
       await startup;
       if (!(await acquireLockOrTakeOver('using the game'))) throw new Error('Another tab is using the game. Close it first.');
+      const cleared = savedGames.find((saved) => saved.library === library)?.id || '';
       await library.destroy();
       if (MANY_GAMES && (await findSavedGames()).length) { // the Wine drive is shared, so it stays while other games use it
+        await forgetAppData(cleared);
         await loadSavedRecord();
         setStatus('That game was cleared. Your other games were kept.');
         return;

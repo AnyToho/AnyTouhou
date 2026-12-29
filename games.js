@@ -131,15 +131,29 @@
     return { best, candidates, notes };
   }
 
-  // Says which game a list of files is, so that every copy of a game finds the same saves. A program this
-  // site does not know is told apart by the names and sizes of its .exe files, so two of them never share saves.
+  // What a game writes while it is played: scores, replays, best shots, settings.
+  const SAVE_FILE = /(^|\/)(score[^/]*\.dat|[^/]+\.rpy|[^/]+\.cfg|(bestshot|replay)\/[^/]+)$/i;
+
+  // Says which game a list of files is, so that every copy of a game finds the same saves. roots says in which
+  // folder each game sits. Files with several complete games are a set of their own (th06+th07): treated as one
+  // of the two, it would be replaced, together with the other game, when that one is installed alone.
+  // A program this site does not know is told apart by the names and sizes of all its files. The .exe is not
+  // enough: games made with the same tool often come with the very same Game.exe.
   function identify(files) {
-    const best = detect(files).best;
-    if (best) return { id: best.profileId, title: best.title, root: best.root, known: true };
-    const text = files.filter((f) => /\.(exe|bat)$/i.test(f.path)).map((f) => `${fold(nameOf(f.path))}:${f.size}`).sort().join('|');
+    const { best, candidates } = detect(files);
+    if (best) {
+      const found = [best, ...candidates.filter((c) => c.status === 'complete')];
+      const roots = {};
+      const titles = {};
+      for (const c of found) if (!(c.profileId in roots)) { roots[c.profileId] = c.root; titles[c.profileId] = c.title; }
+      const ids = Object.keys(roots).sort();
+      return { id: ids.join('+'), title: ids.map((id) => titles[id]).join(' and '), roots, known: true };
+    }
+    const text = files.filter((f) => !SAVE_FILE.test(f.path) && !/\.(txt|log|ini|sav)$/i.test(f.path))
+      .map((f) => `${fold(nameOf(f.path))}:${f.size}`).sort().join('|');
     let hash = 0xcbf29ce484222325n; // FNV-1a, 64 bits
     for (const byte of new TextEncoder().encode(text)) hash = BigInt.asUintN(64, (hash ^ BigInt(byte)) * 0x100000001b3n);
-    return { id: `other-${hash.toString(16).padStart(16, '0')}`, title: null, root: '', known: false };
+    return { id: `other-${hash.toString(16).padStart(16, '0')}`, title: null, roots: {}, known: false };
   }
 
   function describe(result) {
@@ -154,5 +168,5 @@
     return `${best.title} ${where} looks incomplete. Missing: ${best.missing.join(', ')}.`;
   }
 
-  Dock.games = { detect, describe, identify, PROFILES };
+  Dock.games = { detect, describe, identify, SAVE_FILE, PROFILES };
 })();
