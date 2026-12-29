@@ -36,6 +36,7 @@
   //   jitshare=1      engines jit and jitLegacy also use the merged JIT cache recorded on jitLegacyNoTail (default before 20261216d; off now because it gave rougher frame pacing on Android)
   //   track=1         full tracker: measures every part of every picture and makes one file at Stop (anytouhou-tracker.js); track=times: only picture lengths
   //   games=many      keep several games at once, each with its own scores and replays (see MANY_GAMES below)
+  //   original=0      with games=many: do not look for the original program and do not leave out DLLs of mods
   //   watch=off       switch off the page's own diagnostics (stall watch, [jit] lines, memory report), to see whether they cost any speed
   //   glthread=0      draw Direct3D on the main thread instead of the engine's GL thread
   //   autopilot=1     hide the picture and play by itself (menus, then shooting and moving about) for autominutes=N minutes (default 4) after autowait=N seconds (default 45); for recording the JIT cache without watching
@@ -162,7 +163,7 @@
     'front.anm', 'music01.anm', 'music02.anm', 'replay00.anm', 'result01.anm', 'text.anm',
     'title01.anm', 'title01s.anm', 'title04.anm', 'title04s.anm',
   ];
-  const BUILD_ID = '20261229c';
+  const BUILD_ID = '20261229e';
 
   // Fetches one file of the site as bytes; null when it is not there.
   async function fetchSiteBytes(url) {
@@ -254,6 +255,7 @@
   // installed before this existed stays in HOME_LIBRARY, unmoved. A page without the switch only knows
   // HOME_LIBRARY, and its clean-up deletes every install there but the current one, so games must not share it.
   const MANY_GAMES = PAGE_PARAMS.get('games') === 'many';
+  const FIND_ORIGINAL = MANY_GAMES && PAGE_PARAMS.get('original') !== '0'; // see choose in games.js
   const HOME_LIBRARY = 'anytouhou-library';
   const SLOT_PREFIX = `${HOME_LIBRARY}-`;
   const SLOTS_KEY = 'anytouhou-game-slots';   // database names, for browsers that cannot list databases
@@ -276,6 +278,7 @@
   let engineLoaded = false;
   let baseLoading = false;
   let savedGame;          // { name, legacy? }; null = none, undefined = unknown
+  let playViews = [];     // ?games=many: which program each game in the install is played with
   let savedGames = [];    // ?games=many: [{ library, id, title, name, manifest }]
   let leftovers = false;  // data from earlier versions that Clear Saved Game removes
   let manifest = null;    // the install loaded into the emulator
@@ -2196,13 +2199,16 @@
       const found = Dock.games.detect(archive.files);
       const { id, title } = Dock.games.identify(archive.files);
       const same = pickSaved(await findSavedGames(), id);
+      if (FIND_ORIGINAL) await archive.validate({});
+      const view = FIND_ORIGINAL && (await Dock.installer.viewsOfArchive(archive))[0];
       if (selection !== next || started) return;
       const name = title || next.name;
       const text = same ? `${name}: already on this device. Press Launch to play with your saved scores and replays.`
         : found.best && found.best.status !== 'complete' ? Dock.games.describe(found)
           : `${name}: new on this device. Press Launch to install it. Your other games are kept.`;
-      $('picked').textContent = text;
-      log(`${text} (${id})`, 'files');
+      const which = view ? ` ${Dock.games.explain(view)}` : '';
+      $('picked').textContent = text + which;
+      log(`${text}${which} (${id})`, 'files');
     } catch (error) {
       log(`Could not look into ${next.name} yet: ${error.message}`, 'files'); // Launch reports it properly
     }
@@ -2446,6 +2452,7 @@
         onProgress: createProgressView(),
         onMessage: (text) => log(text, 'install'),
         confirm: (question) => window.confirm(question),
+        findOriginal: FIND_ORIGINAL,
         chooseLibrary: MANY_GAMES && !legacy
           ? async (files) => { const place = await chooseLibrary(files); target = place.library; return place; }
           : null,
@@ -2577,7 +2584,8 @@
   function selectProgram() {
     if (!exeList.length) return;
     // What detection found, otherwise a likely name in the least deeply nested folder.
-    const detected = manifest?.game?.program && `/${GAME_DIR}/${manifest.game.program}`;
+    const program = playViews[0]?.run || manifest?.game?.program;
+    const detected = program && exeList.find((path) => path.toLowerCase() === `/${GAME_DIR}/${program}`.toLowerCase());
     const main = exeList.includes(detected) ? detected : exeList.filter((path) => MAIN_EXE.test(baseName(path)))
       .sort((a, b) => a.split('/').length - b.split('/').length)[0];
     const list = $('exe');
@@ -2595,7 +2603,7 @@
       setStatus('custom.exe selected. Press Run.');
     } else if (main) {
       list.value = main;
-      setStatus('Ready. Check the program, then press Run.');
+      setStatus(playViews.length && main === detected ? `${Dock.games.explain(playViews[0])} Press Run.` : 'Ready. Check the program, then press Run.');
     } else {
       const other = exeList.find((path) => baseName(path) !== 'custom.exe');
       if (other) list.value = other;
@@ -3271,7 +3279,7 @@
   // stayed at "Setting up the page" for good. This waits until the worker is ready and reloads again, 3 times at most.
   const SETUP_TRIES_KEY = 'anytouhou-setup-tries';
   async function finishFirstVisit() {
-    if (!window.isSecureContext || !navigator.serviceWorker) return;
+    if (!MANY_GAMES || !window.isSecureContext || !navigator.serviceWorker) return;
     const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
     await Promise.race([navigator.serviceWorker.ready, pause(6000)]);
     await pause(1500); // coi-serviceworker.js's own reload goes first
@@ -3392,8 +3400,10 @@
           log(`English patch data could not be loaded (${error.message || error}); the game stays as it is.`, 'english');
         }
       }
+      playViews = FIND_ORIGINAL ? await Dock.installer.viewsOfInstall(library, manifest) : [];
+      for (const view of playViews) log(`${view.title}: ${view.run}. ${Dock.games.explain(view)}`, 'files');
       const report = await Dock.installer.loadIntoDrive({
-        library, manifest, FS: window.FS, root, onProgress: createProgressView(), lazy, english,
+        library, manifest, FS: window.FS, root, onProgress: createProgressView(), lazy, english, views: playViews,
       });
       journal.clear(); // loading finished, so there is nothing to report next time
       log(`Game loaded and checked in the emulator drive (${JSON.stringify(report.phaseMs)} ms).`, 'install');
@@ -3405,7 +3415,7 @@
       startSaving();
       $('stop').disabled = false;
 
-      const programs = manifest.programs.map((path) => `/${GAME_DIR}/${path}`).filter((path) => {
+      const programs = [...new Set([...manifest.programs, ...playViews.map((view) => view.run)])].map((path) => `/${GAME_DIR}/${path}`).filter((path) => {
         try { window.FS.stat(`${Config.d_drive}${path}`); return true; } catch { return false; }
       });
       if (!programs.length) throw new Error('The installed game has no program left to run.');

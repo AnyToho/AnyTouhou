@@ -128,8 +128,13 @@
   // Copies what the game saved in `from` to the new, not yet current install `to`, and reads it back.
   // Throws if anything cannot be copied, so the old copy is never removed with saves still in it.
   async function carrySaves(library, from, to, onMessage) {
-    const newRoots = Dock.games.identify(to.files).roots;
-    const pairs = Object.entries(Dock.games.identify(from.files).roots) // [old folder, new folder] of each game
+    // The folder a game was really played in: the chosen one, if there was a choice (see choose in games.js).
+    const rootsOf = (install) => ({
+      ...Dock.games.identify(install.files).roots,
+      ...Object.fromEntries((install.game?.views || []).map((view) => [view.profileId, view.root])),
+    });
+    const newRoots = rootsOf(to);
+    const pairs = Object.entries(rootsOf(from)) // [old folder, new folder] of each game
       .filter(([game]) => game in newRoots).map(([game, root]) => [root, newRoots[game]])
       .sort((a, b) => b[0].length - a[0].length);
     const move = (path) => { // the two copies may sit in differently named folders
@@ -182,13 +187,45 @@
     return { count, instead };
   }
 
+  // The bytes of one file of an installed game.
+  async function readStored(library, manifest, file) {
+    const index = manifest.files.findIndex((f) => f.path === file.path);
+    const bytes = new Uint8Array(file.size);
+    let at = 0;
+    for (let c = 0; c < manifest.files[index].chunks; c++) {
+      let stored = await library.getChunk(manifest.id, index, c);
+      if (stored instanceof Blob) stored = await stored.arrayBuffer();
+      if (!stored || at + stored.byteLength > file.size) break;
+      bytes.set(new Uint8Array(stored), at);
+      at += stored.byteLength;
+    }
+    if (at !== file.size || Dock.archive.crc32(bytes) !== manifest.files[index].crc) {
+      throw Object.assign(new Error(`The stored game is damaged at ${file.path}. Install the zip again.`), { damaged: true });
+    }
+    return bytes;
+  }
+
+  async function readEntry(entry, signal) {
+    const bytes = new Uint8Array(entry.size);
+    let at = 0;
+    for await (const piece of entry.chunks({ signal, timing: {} })) { bytes.set(piece, at); at += piece.length; }
+    return bytes;
+  }
+
+  // How to play what is in an archive that is about to be installed, or in an installed copy. A copy installed
+  // before this existed keeps the folder it was played in.
+  const viewsOfArchive = async (archive, signal) => Dock.games.choose(archive.files,
+    await Dock.games.fingerprint(archive.files, (entry) => readEntry(entry, signal)));
+  const viewsOfInstall = async (library, manifest) => manifest.game?.views || Dock.games.choose(manifest.files,
+    await Dock.games.fingerprint(manifest.files, (file) => readStored(library, manifest, file)), Dock.games.identify(manifest.files).roots);
+
   // ---------- Install ----------
 
   // options: library, archive, name, signal, onProgress(state), onMessage(text),
   //          confirm(question) -> boolean, trusted (migration of an existing save)
   //          chooseLibrary(files) -> { library, existing, repair }: where this game belongs, and the copy already
   //          installed there. The same copy is not installed again; another copy takes over its saves.
-  async function install({ library, archive: openArchive, name, signal, onProgress, onMessage = () => {}, confirm, trusted = false, chooseLibrary = null }) {
+  async function install({ library, archive: openArchive, name, signal, onProgress, onMessage = () => {}, confirm, trusted = false, chooseLibrary = null, findOriginal = false }) {
     const tracker = createTracker('install', name, onProgress);
     let id = null;
     try {
@@ -212,10 +249,19 @@
       if (!programs.length) throw new Error('No .exe or .bat file was found.');
 
       const detection = Dock.games.detect(archive.files);
-      const summary = Dock.games.describe(detection);
+      let summary = Dock.games.describe(detection);
       onMessage(summary);
       for (const note of detection.notes) onMessage(note);
-      const best = detection.best;
+      let best = detection.best;
+      let views = [];
+      if (findOriginal) {
+        views = await viewsOfArchive(archive, signal);
+        if (views.length) {
+          best = { ...views[0], status: 'complete', program: views[0].run };
+          summary = `${best.title}. ${Dock.games.explain(best)}`;
+          for (const view of views) onMessage(`${view.title}: ${view.run}. ${Dock.games.explain(view)}`);
+        }
+      }
       let existing = null;
       if (chooseLibrary) {
         const place = await chooseLibrary(archive.files);
@@ -226,6 +272,12 @@
           tracker.finish('done');
           journal.clear();
           return { manifest: existing, report: tracker.report, already: true };
+        }
+        if (existing && views.length && views[0].kind !== 'original') {
+          const now = (await viewsOfInstall(library, existing)).find((view) => view.profileId === views[0].profileId);
+          if (now?.kind === 'original' && !(await confirm(`The original ${now.title} is already on this device. The new files have no original program. ${Dock.games.explain(views[0])}\n\nReplace the original with them? Your scores are kept either way.`))) {
+            throw new DOMException('Cancelled.', 'AbortError');
+          }
         }
         if (existing?.game?.status === 'complete' && best?.status !== 'complete') {
           throw new Error(`${summary} The complete copy that is already installed was kept. Press Launch without choosing files to play it.`);
@@ -351,6 +403,7 @@
       manifest.game = best && {
         profileId: best.profileId, title: best.title, status: best.status,
         root: best.root, program: best.program, variant: best.variant,
+        ...(views.length ? { views } : {}),
       };
       const kept = existing ? await carrySaves(library, existing, manifest, onMessage) : null;
       const previous = await library.commit(manifest); // from here on the new game is current
@@ -741,7 +794,7 @@
   // BoxedWine reads this drive with ordinary file calls, so every file must be in
   // the Emscripten filesystem (in memory) while the game runs.
 
-  async function loadIntoDrive({ library, manifest, FS, root, onProgress, lazy = null, english = null }) {
+  async function loadIntoDrive({ library, manifest, FS, root, onProgress, lazy = null, english = null, views = [] }) {
     const tracker = createTracker('load', manifest.name, onProgress);
     // english = { patches, log }: the stored game stays untouched; the English text patch is applied
     // to the copy that goes into the emulator drive (see thcrap-bake.js).
@@ -816,10 +869,12 @@
       if (flags.dir && !flags.deleted) FS.mkdirTree(`${root}/${path}`);
     }
 
+    // See choose in games.js: DLLs of mods stay out, and the original program goes where the game expects it.
+    const hidden = new Set(views.flatMap((view) => view.hide));
     for (const [index, file] of manifest.files.entries()) {
       tracker.update({ index: index + 1, file: file.path, size: file.size, fileBytes: 0 }, true);
       const flags = changes.get(file.path);
-      if (flags?.deleted || flags?.dir) continue;
+      if (flags?.deleted || flags?.dir || hidden.has(file.path)) continue;
       if (flags) {
         place(file.path, new Uint8Array((await library.getChange(manifest.id, file.path)).data));
       } else if (lazyFiles && isLazyCandidate(file, lazy) && !isEnglishCandidate(file.path)) {
@@ -852,6 +907,11 @@
         place(file.path, isEnglishCandidate(file.path) ? applyEnglishTo(file.path, bytes) : bytes);
       }
       await breathe();
+    }
+    for (const view of views) {
+      if (view.source === view.run) continue;
+      const same = [...installed].find((path) => path.toLowerCase() === view.run.toLowerCase()); // Windows ignores case
+      place(same || view.run, await readStored(library, manifest, manifest.files.find((f) => f.path === view.source)));
     }
     for (const path of lateFiles) {
       place(path, new Uint8Array((await library.getChange(manifest.id, path)).data));
@@ -943,5 +1003,5 @@
     };
   }
 
-  Dock.installer = { install, loadIntoDrive, createLeanFile, supportsSyncBlob, createSaveSync, createTracker, journal, PHASES, CHUNK };
+  Dock.installer = { install, viewsOfArchive, viewsOfInstall, loadIntoDrive, createLeanFile, supportsSyncBlob, createSaveSync, createTracker, journal, PHASES, CHUNK };
 })();

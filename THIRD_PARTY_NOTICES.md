@@ -77,6 +77,11 @@ relicensed under the GPL.
 - The thcrap program and its code, https://github.com/thpatch/thcrap: Unlicense (public domain).
   `thcrap-bake.js` and `thcrap-repos.js` here are AnyToho's own code, which read thcrap's patch format.
 
+## Fingerprints of the game programs (`game-versions.js`, only loaded with `?games=many`)
+- SHA-256 fingerprints, version numbers and short descriptions of known game programs, collected by the Touhou Patch
+  Center community in `base_tsa/versions.js` of https://github.com/thpatch/thcrap-tsa (commit 1a4e2411). That
+  repository names no license. The list holds facts about files and no part of any game.
+
 ## Translation data and patch files (`thcrap/repos/`, `patches/`)
 
 These files are **not** AnyTouhou's own work and are **not** under the GPL. They do not all have the same
