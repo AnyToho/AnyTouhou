@@ -113,6 +113,11 @@
         return stale;
       },
 
+      countChunks: (id) => transact(['chunks'], 'readonly', (s, result) => {
+        const request = s.chunks.count(rangeOf(id));
+        request.onsuccess = () => { result.value = request.result; };
+      }),
+
       changePaths: (id) => transact(['changes'], 'readonly', (s, result) => {
         const request = s.changes.getAllKeys(rangeOf(id));
         request.onsuccess = () => { result.value = request.result.map((key) => key[1]); };

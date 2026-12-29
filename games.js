@@ -39,14 +39,32 @@
     },
     // Later Windows games. These two-file rules have not been checked against
     // real copies of each game.
-    ...[7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20].map((n) => {
-      const id = `th${String(n).padStart(2, '0')}`;
-      return {
-        id,
-        title: `Touhou ${n}`,
-        variants: [{ label: `${id}.dat`, programs: [`${id}.exe`], data: [`${id}.dat`] }],
-      };
-    }),
+    ...[
+      ['th07', 'Touhou 7: Perfect Cherry Blossom'],
+      ['th08', 'Touhou 8: Imperishable Night'],
+      ['th09', 'Touhou 9: Phantasmagoria of Flower View'],
+      ['th095', 'Touhou 9.5: Shoot the Bullet'],
+      ['th10', 'Touhou 10: Mountain of Faith'],
+      ['th11', 'Touhou 11: Subterranean Animism'],
+      ['th12', 'Touhou 12: Undefined Fantastic Object'],
+      ['th125', 'Touhou 12.5: Double Spoiler'],
+      ['th128', 'Touhou 12.8: Great Fairy Wars'],
+      ['th13', 'Touhou 13: Ten Desires'],
+      ['th14', 'Touhou 14: Double Dealing Character'],
+      ['th143', 'Touhou 14.3: Impossible Spell Card'],
+      ['th15', 'Touhou 15: Legacy of Lunatic Kingdom'],
+      ['th16', 'Touhou 16: Hidden Star in Four Seasons'],
+      ['th165', 'Touhou 16.5: Violet Detector'],
+      ['th17', 'Touhou 17: Wily Beast and Weakest Creature'],
+      ['th18', 'Touhou 18: Unconnected Marketeers'],
+      ['th185', 'Touhou 18.5: 100th Black Market'],
+      ['th19', 'Touhou 19: Unfinished Dream of All Living Ghost'],
+      ['th20', 'Touhou 20: Fossilized Wonders'],
+    ].map(([id, title]) => ({
+      id,
+      title,
+      variants: [{ label: `${id}.dat`, programs: [`${id}.exe`], data: [`${id}.dat`] }],
+    })),
   ];
 
   const fold = (name) => name.normalize('NFC').toLowerCase();
@@ -113,6 +131,17 @@
     return { best, candidates, notes };
   }
 
+  // Says which game a list of files is, so that every copy of a game finds the same saves. A program this
+  // site does not know is told apart by the names and sizes of its .exe files, so two of them never share saves.
+  function identify(files) {
+    const best = detect(files).best;
+    if (best) return { id: best.profileId, title: best.title, root: best.root, known: true };
+    const text = files.filter((f) => /\.(exe|bat)$/i.test(f.path)).map((f) => `${fold(nameOf(f.path))}:${f.size}`).sort().join('|');
+    let hash = 0xcbf29ce484222325n; // FNV-1a, 64 bits
+    for (const byte of new TextEncoder().encode(text)) hash = BigInt.asUintN(64, (hash ^ BigInt(byte)) * 0x100000001b3n);
+    return { id: `other-${hash.toString(16).padStart(16, '0')}`, title: null, root: '', known: false };
+  }
+
   function describe(result) {
     const best = result.best;
     if (!best) return 'No known game was recognised. It will be installed as a general Windows program.';
@@ -125,5 +154,5 @@
     return `${best.title} ${where} looks incomplete. Missing: ${best.missing.join(', ')}.`;
   }
 
-  Dock.games = { detect, describe, PROFILES };
+  Dock.games = { detect, describe, identify, PROFILES };
 })();

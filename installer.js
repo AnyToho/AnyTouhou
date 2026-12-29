@@ -102,11 +102,90 @@
     return error;
   }
 
+  // ---------- Another copy of an installed game ----------
+
+  const SAVE_FILE = /(^|\/)(score[^/]*\.dat|[^/]+\.rpy|[^/]+\.cfg)$/i;
+  const PROGRAM_FILE = /\.(exe|dll|bat)$/i;
+
+  // True when the installed copy holds exactly these files and none of its stored pieces is missing.
+  async function isSameCopy(library, manifest, archive, signal) {
+    if (manifest.files.length !== archive.files.length) return false;
+    const installed = new Map(manifest.files.map((file) => [file.path, file]));
+    if (!archive.files.every((entry) => installed.get(entry.path)?.size === entry.size)) return false;
+    const pieces = manifest.files.reduce((sum, file) => sum + file.chunks, 0);
+    if (await library.countChunks(manifest.id) !== pieces) return false;
+    for (const entry of archive.files) {
+      let crc = entry.crc;
+      if (crc === null) { // files from a folder carry no checksum
+        crc = 0;
+        for await (const piece of entry.chunks({ signal, timing: {} })) crc = Dock.archive.crc32(piece, crc);
+      }
+      if (crc !== installed.get(entry.path).crc) return false;
+    }
+    return true;
+  }
+
+  // Copies what the game saved in `from` to the new, not yet current install `to`, and reads it back.
+  // Throws if anything cannot be copied, so the old copy is never removed with saves still in it.
+  async function carrySaves(library, from, to, onMessage) {
+    const oldRoot = Dock.games.identify(from.files).root;
+    const newRoot = Dock.games.identify(to.files).root;
+    const move = (path) => { // the two copies may sit in differently named folders
+      if (oldRoot && path !== oldRoot && !path.startsWith(`${oldRoot}/`)) return path;
+      const rest = oldRoot ? path.slice(oldRoot.length + 1) : path;
+      return [newRoot, rest].filter(Boolean).join('/');
+    };
+    const sameName = new Map([...to.files.map((file) => file.path), ...to.dirs].map((path) => [path.toLowerCase(), path]));
+    const target = (path) => { const moved = move(path); return sameName.get(moved.toLowerCase()) || moved; };
+    const inNew = new Set(to.files.map((file) => file.path));
+    const changed = new Set(await library.changePaths(from.id));
+    let count = 0;
+    let instead = 0;
+    const put = async (path, record) => {
+      await library.saveChanges(to.id, [[path, record]]);
+      if (record.data) {
+        const back = await library.getChange(to.id, path);
+        const a = new Uint8Array(record.data);
+        const b = new Uint8Array(back?.data || new ArrayBuffer(0));
+        if (a.length !== b.length || Dock.archive.crc32(a) !== Dock.archive.crc32(b)) throw new Error(`The saved file ${path} could not be copied.`);
+        if (SAVE_FILE.test(path)) {
+          count++;
+          if (inNew.has(path)) instead++;
+        }
+      }
+    };
+    for (const path of changed) {
+      if (PROGRAM_FILE.test(path)) continue; // programs come from the new copy
+      const record = await library.getChange(from.id, path);
+      if (!record || (record.deleted && !SAVE_FILE.test(path))) continue;
+      await put(target(path), record);
+    }
+    // Saves that came with the old copy and were not changed since are progress too.
+    for (const [index, file] of from.files.entries()) {
+      if (changed.has(file.path) || !SAVE_FILE.test(file.path)) continue;
+      const parts = [];
+      for (let c = 0; c < file.chunks; c++) {
+        const stored = await library.getChunk(from.id, index, c);
+        if (stored) parts.push(stored);
+      }
+      if (parts.length !== file.chunks) { // already lost, so there is nothing to keep; it must not block the repair
+        onMessage(`Storage had lost part of ${file.path}, so the one in the new files is used.`);
+        continue;
+      }
+      await put(target(file.path), { data: await new Blob(parts).arrayBuffer() });
+    }
+    onMessage(`Kept ${count} score, replay and settings file(s) from the installed copy`
+      + (instead ? `; ${instead} of them instead of the ones in the new files.` : '.'));
+    return { count, instead };
+  }
+
   // ---------- Install ----------
 
   // options: library, archive, name, signal, onProgress(state), onMessage(text),
   //          confirm(question) -> boolean, trusted (migration of an existing save)
-  async function install({ library, archive: openArchive, name, signal, onProgress, onMessage = () => {}, confirm, trusted = false }) {
+  //          chooseLibrary(files) -> { library, existing, repair }: where this game belongs, and the copy already
+  //          installed there. The same copy is not installed again; another copy takes over its saves.
+  async function install({ library, archive: openArchive, name, signal, onProgress, onMessage = () => {}, confirm, trusted = false, chooseLibrary = null }) {
     const tracker = createTracker('install', name, onProgress);
     let id = null;
     try {
@@ -134,6 +213,21 @@
       onMessage(summary);
       for (const note of detection.notes) onMessage(note);
       const best = detection.best;
+      let existing = null;
+      if (chooseLibrary) {
+        const place = await chooseLibrary(archive.files);
+        library = place.library;
+        existing = place.existing;
+        if (existing && !place.repair && await isSameCopy(library, existing, archive, signal)) {
+          onMessage('This copy is already installed; its saves are used.');
+          tracker.finish('done');
+          journal.clear();
+          return { manifest: existing, report: tracker.report, already: true };
+        }
+        if (existing?.game?.status === 'complete' && best?.status !== 'complete') {
+          throw new Error(`${summary} The complete copy that is already installed was kept. Press Launch without choosing files to play it.`);
+        }
+      }
       if (!trusted && best && best.status !== 'complete' && !(await confirm(`${summary}\n\nInstall it anyway?`))) {
         throw new DOMException('Cancelled.', 'AbortError');
       }
@@ -255,13 +349,14 @@
         profileId: best.profileId, title: best.title, status: best.status,
         root: best.root, program: best.program, variant: best.variant,
       };
+      const kept = existing ? await carrySaves(library, existing, manifest, onMessage) : null;
       const previous = await library.commit(manifest); // from here on the new game is current
       tracker.finish('done');
       journal.clear();
       if (previous && previous !== id) {
         await library.remove(previous).catch((error) => onMessage(`The old game will be removed later: ${error.message}`));
       }
-      return { manifest: { ...manifest, state: 'ready' }, report: tracker.report };
+      return { manifest: { ...manifest, state: 'ready' }, report: tracker.report, kept };
     } catch (raw) {
       const error = explain(raw);
       const cancelled = error.name === 'AbortError';
@@ -319,7 +414,7 @@
     const blobs = [];
     for (let c = 0; c < file.chunks; c++) {
       let stored = await library.getChunk(manifest.id, index, c);
-      if (!stored) throw new Error(`The stored game is damaged at ${file.path}. Install the zip again.`);
+      if (!stored) throw Object.assign(new Error(`The stored game is damaged at ${file.path}. Install the zip again.`), { damaged: true });
       if (!(stored instanceof Blob)) {
         await library.putChunk(manifest.id, index, c, new Blob([stored]));
         release(stored);
@@ -740,7 +835,7 @@
           let stored = await library.getChunk(manifest.id, index, c);
           if (stored instanceof Blob) stored = await stored.arrayBuffer();
           if (!stored || at + stored.byteLength > file.size) {
-            throw new Error(`The stored game is damaged at ${file.path}. Install the zip again.`);
+            throw Object.assign(new Error(`The stored game is damaged at ${file.path}. Install the zip again.`), { damaged: true });
           }
           const length = stored.byteLength;
           bytes.set(new Uint8Array(stored), at);
@@ -749,7 +844,7 @@
           tracker.update({ fileBytes: at, bytesDone: tracker.state.bytesDone + length });
         }
         if (at !== file.size || Dock.archive.crc32(bytes) !== file.crc) {
-          throw new Error(`The stored game is damaged at ${file.path}. Install the zip again.`);
+          throw Object.assign(new Error(`The stored game is damaged at ${file.path}. Install the zip again.`), { damaged: true });
         }
         place(file.path, isEnglishCandidate(file.path) ? applyEnglishTo(file.path, bytes) : bytes);
       }

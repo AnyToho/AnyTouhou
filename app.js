@@ -35,6 +35,7 @@
   //   lean=1          test switch: use less memory (see LEAN below); added 2026-12-25
   //   jitshare=1      engines jit and jitLegacy also use the merged JIT cache recorded on jitLegacyNoTail (default before 20261216d; off now because it gave rougher frame pacing on Android)
   //   track=1         full tracker: measures every part of every picture and makes one file at Stop (anytouhou-tracker.js); track=times: only picture lengths
+  //   games=many      keep several games at once, each with its own scores and replays (see MANY_GAMES below)
   //   watch=off       switch off the page's own diagnostics (stall watch, [jit] lines, memory report), to see whether they cost any speed
   //   glthread=0      draw Direct3D on the main thread instead of the engine's GL thread
   //   autopilot=1     hide the picture and play by itself (menus, then shooting and moving about) for autominutes=N minutes (default 4) after autowait=N seconds (default 45); for recording the JIT cache without watching
@@ -161,7 +162,7 @@
     'front.anm', 'music01.anm', 'music02.anm', 'replay00.anm', 'result01.anm', 'text.anm',
     'title01.anm', 'title01s.anm', 'title04.anm', 'title04s.anm',
   ];
-  const BUILD_ID = '20261229b';
+  const BUILD_ID = '20261229c';
 
   // Fetches one file of the site as bytes; null when it is not there.
   async function fetchSiteBytes(url) {
@@ -249,6 +250,15 @@
   const REPORT_KEY = 'anytouhou-last-report';
   const NOTICE_KEY = 'anytouhou-notice';
   const LOCK_NAME = 'anytouhou-library';
+  // With ?games=many every game has a database of its own: anytouhou-library-th07 and so on. The game
+  // installed before this existed stays in HOME_LIBRARY, unmoved. A page without the switch only knows
+  // HOME_LIBRARY, and its clean-up deletes every install there but the current one, so games must not share it.
+  const MANY_GAMES = PAGE_PARAMS.get('games') === 'many';
+  const HOME_LIBRARY = 'anytouhou-library';
+  const SLOT_PREFIX = `${HOME_LIBRARY}-`;
+  const SLOTS_KEY = 'anytouhou-game-slots';   // database names, for browsers that cannot list databases
+  const ACTIVE_KEY = 'anytouhou-active-game'; // database name of the game played last
+  const REPAIR_KEY = 'anytouhou-repair';      // id of an install that turned out to be damaged
   const SAVE_EVERY_MS = 1500;
   const LOG_KEY = 'danmaku-dock-log';
   const LOG_MAX = 20000;        // lines kept for Copy and Download
@@ -266,6 +276,7 @@
   let engineLoaded = false;
   let baseLoading = false;
   let savedGame;          // { name, legacy? }; null = none, undefined = unknown
+  let savedGames = [];    // ?games=many: [{ library, id, title, name, manifest }]
   let leftovers = false;  // data from earlier versions that Clear Saved Game removes
   let manifest = null;    // the install loaded into the emulator
   let saveSync = null;
@@ -1765,6 +1776,13 @@
       text = leftovers ? 'No saved game. Data from an earlier version is still stored.' : 'No saved game.';
     }
     $('saved-name').textContent = text;
+    if (MANY_GAMES) {
+      const playing = savedGames.find((saved) => saved.library === library);
+      if (playing) $('saved-name').textContent = `Last played: ${playing.title}`;
+      $('saved-games').hidden = savedGames.length < 2;
+      $('saved-game').replaceChildren(...savedGames.map((saved) => new Option(saved.title, saved.library.name)));
+      $('saved-game').value = library.name;
+    }
     $('clear-save').disabled = started || (savedGame === null && !leftovers);
   }
 
@@ -1777,10 +1795,11 @@
     const detail = next.type === 'zip'
       ? `${(next.file.size / 1048576).toFixed(1)} MB` : `${next.files.length} files`;
     $('picked').textContent = `Selected: ${next.name} (${detail}). `
-      + (savedGame
+      + (savedGame && !MANY_GAMES
         ? 'Press Launch to install it. The saved game is replaced only after the new one passes verification.'
         : 'Press Launch to install it.');
     log(`Selected ${next.name} (${detail})`, 'files');
+    if (MANY_GAMES) recognise(next);
   }
 
   function onZip(file) {
@@ -2094,7 +2113,87 @@
 
   // ---------- Installed game library ----------
 
-  const library = Dock.storage.createLibrary();
+  let library = Dock.storage.createLibrary(); // the game Launch starts
+  const libraries = new Map([[HOME_LIBRARY, library]]);
+
+  function libraryNamed(name) {
+    if (!libraries.has(name)) libraries.set(name, Dock.storage.createLibrary(name));
+    return libraries.get(name);
+  }
+
+  function readSlots() {
+    try {
+      const names = JSON.parse(localStorage.getItem(SLOTS_KEY));
+      return Array.isArray(names) ? names.filter((name) => String(name).startsWith(SLOT_PREFIX)) : [];
+    } catch { return []; }
+  }
+
+  function writeSlots(names) {
+    try { localStorage.setItem(SLOTS_KEY, JSON.stringify([...new Set(names)])); } catch { /* ignore */ }
+  }
+
+  function setActive(name) {
+    library = libraryNamed(name);
+    try { localStorage.setItem(ACTIVE_KEY, name); } catch { /* ignore */ }
+  }
+
+  // Every library on this device, the first one always being HOME_LIBRARY.
+  async function allLibraries() {
+    if (!MANY_GAMES) return [library];
+    let names = readSlots();
+    if (indexedDB.databases) {
+      try {
+        names = (await indexedDB.databases()).map((db) => db.name).filter((name) => name?.startsWith(SLOT_PREFIX));
+      } catch { /* use the remembered names */ }
+    }
+    return [HOME_LIBRARY, ...names.sort()].map(libraryNamed);
+  }
+
+  async function findSavedGames() {
+    const found = [];
+    for (const each of await allLibraries()) {
+      const current = await each.current();
+      if (!current) continue;
+      const { id, title } = Dock.games.identify(current.files);
+      found.push({ library: each, id, title: title || current.name, name: current.name, manifest: current });
+    }
+    // Newest first, so if one game is there twice the later copy is used.
+    return found.sort((a, b) => String(b.manifest.createdAt).localeCompare(String(a.manifest.createdAt)));
+  }
+
+  // Finds the place of the game these files are: where it is installed already, or a library of its own.
+  async function chooseLibrary(files) {
+    const { id } = Dock.games.identify(files);
+    const same = (await findSavedGames()).find((saved) => saved.id === id);
+    if (same) {
+      let damaged = null;
+      try { damaged = localStorage.getItem(REPAIR_KEY); } catch { /* ignore */ }
+      return { library: same.library, existing: same.manifest, repair: damaged === same.manifest.id };
+    }
+    const name = SLOT_PREFIX + id;
+    writeSlots([...readSlots(), name]);
+    return { library: libraryNamed(name), existing: null, repair: false };
+  }
+
+  // Says right after choosing which game it is and whether it has saves here.
+  async function recognise(next) {
+    try {
+      const archive = next.type === 'zip' ? await Dock.archive.openZip(next.file) : await Dock.archive.openFolder(next.files);
+      await startup;
+      const found = Dock.games.detect(archive.files);
+      const { id, title } = Dock.games.identify(archive.files);
+      const same = (await findSavedGames()).find((saved) => saved.id === id);
+      if (selection !== next || started) return;
+      const name = title || next.name;
+      const text = same ? `${name}: already on this device. Press Launch to play with your saved scores and replays.`
+        : found.best && found.best.status !== 'complete' ? Dock.games.describe(found)
+          : `${name}: new on this device. Press Launch to install it. Your other games are kept.`;
+      $('picked').textContent = text;
+      log(`${text} (${id})`, 'files');
+    } catch (error) {
+      log(`Could not look into ${next.name} yet: ${error.message}`, 'files'); // Launch reports it properly
+    }
+  }
   const { journal, PHASES } = Dock.installer;
   const megabytes1 = (n) => ((n || 0) / 1048576).toFixed(1);
 
@@ -2202,6 +2301,12 @@
 
   async function loadSavedRecord() {
     try {
+      if (MANY_GAMES) {
+        savedGames = await findSavedGames();
+        let wanted = null;
+        try { wanted = localStorage.getItem(ACTIVE_KEY); } catch { /* ignore */ }
+        library = (savedGames.find((saved) => saved.library.name === wanted) || savedGames[0])?.library || libraryNamed(HOME_LIBRARY);
+      }
       const current = await library.current();
       if (current) {
         savedGame = { name: current.name };
@@ -2236,8 +2341,12 @@
       }
       if (navigator.locks || dead) {
         try {
-          const removed = await library.cleanup();
-          if (removed.length) log(`Removed ${removed.length} unfinished or replaced install(s).`, 'storage');
+          for (const each of await allLibraries()) {
+            const removed = await each.cleanup();
+            if (removed.length) log(`Removed ${removed.length} unfinished or replaced install(s).`, 'storage');
+            // A first install that never finished leaves an empty library behind.
+            if (each.name !== HOME_LIBRARY && !(await each.current())) await each.destroy();
+          }
         } catch (error) {
           log(`Cleanup failed: ${error.message}`, 'storage');
         }
@@ -2288,6 +2397,7 @@
   async function runInstall() {
     const source = selection;
     let legacy = null;
+    let target = null; // ?games=many: the library this game went to
     let name = source?.name;
     if (!source) {
       legacy = await Dock.storage.openLegacySave();
@@ -2317,7 +2427,12 @@
         onProgress: createProgressView(),
         onMessage: (text) => log(text, 'install'),
         confirm: (question) => window.confirm(question),
+        chooseLibrary: MANY_GAMES && !legacy
+          ? async (files) => { const place = await chooseLibrary(files); target = place.library; return place; }
+          : null,
       });
+      if (target) setActive(target.name);
+      if (result.already) return { ...result.manifest, already: true };
       keepReport(result.report);
       legacy?.close();
       legacy = null;
@@ -2325,7 +2440,7 @@
       await Dock.storage.deleteDatabase(Dock.storage.LEGACY_DB)
         .catch((error) => log(`The old-format copy was not removed: ${error.message}`, 'storage'));
       await cacheRequest('readwrite', (store) => store.delete(OLD_RECORD_KEY)).catch(() => {});
-      return result.manifest;
+      return { ...result.manifest, kept: result.kept };
     } catch (error) {
       if (error.report) keepReport(error.report);
       $('install-phase').textContent = error.name === 'AbortError' ? 'Install cancelled' : 'Install failed';
@@ -2343,7 +2458,9 @@
   async function clearSavedGame() {
     if (started) return;
     const ok = window.confirm(`Delete the saved game${savedGame ? ` "${savedGame.name}"` : ''}, `
-      + 'including its scores, replays, Wine settings and any data left by earlier versions?');
+      + (savedGames.length > 1
+        ? 'including its scores and replays? Your other games are kept.'
+        : 'including its scores, replays, Wine settings and any data left by earlier versions?'));
     if (!ok) return;
     $('clear-save').disabled = true;
     $('launch').disabled = true;
@@ -2351,6 +2468,11 @@
       await startup;
       if (!(await acquireLockOrTakeOver('using the game'))) throw new Error('Another tab is using the game. Close it first.');
       await library.destroy();
+      if (MANY_GAMES && (await findSavedGames()).length) { // the Wine drive is shared, so it stays while other games use it
+        await loadSavedRecord();
+        setStatus('That game was cleared. Your other games were kept.');
+        return;
+      }
       const names = new Set([GAME_DRIVE, WINE_ROOT]);
       for (const db of (await indexedDB.databases?.()) || []) {
         if (OLD_DATABASES.test(db.name)) names.add(db.name);
@@ -2362,6 +2484,7 @@
       await cacheRequest('readwrite', (store) => store.delete(OLD_RECORD_KEY)).catch(() => {});
       journal.clear();
       savedGame = null;
+      savedGames = [];
       leftovers = false;
       $('zip').value = '';
       $('folder').value = '';
@@ -3120,19 +3243,27 @@
         installing = true;
         let installed;
         try { installed = await runInstall(); } finally { installing = false; }
-        // Start the emulator on a fresh page, without the install's leftover memory.
-        try { sessionStorage.setItem(NOTICE_KEY, `Installed and verified ${installed.name}. Tap Launch to play.`); } catch { /* ignore */ }
-        // A reload would cut the base image download short and restart it from zero.
-        if (baseLoading && baseImage) {
-          setStatus('Installed and verified. Waiting for the base Wine image to finish downloading before reloading…');
-          await baseImage.catch(() => {});
+        if (installed.already) { // recognised: go straight on to playing it
+          $('install-panel').hidden = true;
+          $('zip').value = '';
+          $('folder').value = '';
+          choose(null);
+          await loadSavedRecord();
+        } else {
+          // Start the emulator on a fresh page, without the install's leftover memory.
+          try { sessionStorage.setItem(NOTICE_KEY, `Installed and verified ${installed.name}. Tap Launch to play.${installed.kept?.count ? ` The scores and replays already on this device were kept${installed.kept.instead ? ', not the ones in the new files' : ''}.` : ''}`); } catch { /* ignore */ }
+          // A reload would cut the base image download short and restart it from zero.
+          if (baseLoading && baseImage) {
+            setStatus('Installed and verified. Waiting for the base Wine image to finish downloading before reloading…');
+            await baseImage.catch(() => {});
+          }
+          setStatus('Installed and verified. Reloading to free memory…');
+          storeLog();
+          started = false;
+          document.body.classList.remove('running');
+          location.reload();
+          return;
         }
-        setStatus('Installed and verified. Reloading to free memory…');
-        storeLog();
-        started = false;
-        document.body.classList.remove('running');
-        location.reload();
-        return;
       }
 
       manifest = await library.current();
@@ -3209,6 +3340,9 @@
       if (!programs.length) throw new Error('The installed game has no program left to run.');
       showPrograms(programs);
     } catch (error) {
+      if (error.damaged && manifest) {
+        try { localStorage.setItem(REPAIR_KEY, manifest.id); } catch { /* ignore */ }
+      }
       journal.clear(); // this failure was handled and is shown to the user
       if (engineTouched) {
         if (!engineLoaded) $('base-reload').disabled = true;
@@ -3873,6 +4007,11 @@
     $('folder').value = '';
     if (!('webkitdirectory' in $('folder'))) $('folder-label').textContent = 'This browser cannot pick folders. Use a .zip.';
     $('clear-save').addEventListener('click', clearSavedGame);
+    $('saved-game').addEventListener('change', async () => {
+      if (started) return;
+      setActive($('saved-game').value);
+      await loadSavedRecord();
+    });
     $('install-cancel').addEventListener('click', () => installAbort?.abort());
     $('install-report').addEventListener('click', () => {
       downloadText('anytouhou-install-report.json', JSON.stringify(lastReport, null, 2));

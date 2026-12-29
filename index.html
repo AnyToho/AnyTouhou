@@ -19,11 +19,11 @@
   <script src="thcrap-bake.js?v=20261228c" defer></script>
   <script src="thcrap-repos.js?v=20261228j" defer></script>
   <script>if (/[?&]patch=stream/.test(location.search)) document.write('<script src="thcrap-stream.js?v=20261228j" defer><\/script>');</script>
-  <script src="games.js?v=20261216c" defer></script>
-  <script src="storage.js?v=20261209x" defer></script>
-  <script src="installer.js?v=20261227b" defer></script>
+  <script src="games.js?v=20261229c" defer></script>
+  <script src="storage.js?v=20261229c" defer></script>
+  <script src="installer.js?v=20261229c" defer></script>
   <script src="anytouhou-midi.js?v=20261228i" defer></script>
-  <script src="app.js?v=20261229b" defer></script>
+  <script src="app.js?v=20261229c" defer></script>
 </head>
 <body>
   <header>
@@ -49,6 +49,10 @@
         <label class="file"><span id="folder-label">Or choose a game folder (if your browser supports it)</span>
           <input id="folder" type="file" webkitdirectory multiple>
         </label>
+        <details id="saved-games" hidden>
+          <summary>Switch game without its zip</summary>
+          <select id="saved-game" aria-label="Game to play"></select>
+        </details>
         <div class="saved">
           <p id="saved-name" aria-live="polite">Checking for a saved game…</p>
           <button id="clear-save" type="button" disabled>Clear Saved Game</button>
