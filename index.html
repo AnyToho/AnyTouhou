@@ -23,7 +23,7 @@
   <script src="storage.js?v=20261209x" defer></script>
   <script src="installer.js?v=20261227b" defer></script>
   <script>if (/[?&]sound=new/.test(location.search)) document.write('<script src="anytouhou-midi.js?v=20261228i"><\/script>');</script>
-  <script src="app.js?v=20261228j" defer></script>
+  <script src="app.js?v=20261229a" defer></script>
 </head>
 <body>
   <header>
@@ -73,8 +73,6 @@
       <div class="actions">
         <button id="launch" type="submit" class="primary">Launch</button>
         <button id="stop" type="button" disabled>Stop and reload</button>
-        <button id="track-save" type="button" hidden>Save tracker file</button>
-        <button id="jit-save" type="button" hidden>Save Wine-only JIT cache</button>
       </div>
     </form>
 
@@ -183,7 +181,6 @@
 
   <footer>
     Unofficial fan project. No game files are included; use copies you own.
-    <span id="patch-credit" hidden><br>English translation by the <a href="https://www.thpatch.net/" target="_blank" rel="noopener">Touhou Patch Center</a> community, loaded from their servers. All credit for it goes to them.</span>
   </footer>
 
   <!-- Elements that boxedwine-shell.js (26R2) expects. They are not part of the UI.

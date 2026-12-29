@@ -155,7 +155,7 @@
     'front.anm', 'music01.anm', 'music02.anm', 'replay00.anm', 'result01.anm', 'text.anm',
     'title01.anm', 'title01s.anm', 'title04.anm', 'title04s.anm',
   ];
-  const BUILD_ID = '20261228j';
+  const BUILD_ID = '20261229a';
 
   // Fetches one file of the site as bytes; null when it is not there.
   async function fetchSiteBytes(url) {
@@ -1644,8 +1644,13 @@
     }
     navigator.serviceWorker?.addEventListener('controllerchange', () => log('Service worker changed', 'page'));
 
-    log('Build 20261228j (Boxedwine 26R2, Wine 11 image)', 'env');
-    if (STREAM) $('patch-credit').hidden = false;
+    log('Build 20261229a (Boxedwine 26R2, Wine 11 image)', 'env');
+    if (STREAM) {
+      const credit = document.createElement('p');
+      credit.id = 'patch-credit';
+      credit.innerHTML = 'English translation by the <a href="https://www.thpatch.net/" target="_blank" rel="noopener">Touhou Patch Center</a> community, loaded from their servers. All credit for it goes to them.';
+      document.querySelector('footer').append(credit);
+    }
     else if (PAGE_PARAMS.has('patch')) log(ENGLISH ? `?patch=${PAGE_PARAMS.get('patch')} is not known in this build (known: stream); the English patch comes from this site.` : 'English is off (?english=0), so ?patch= does nothing.', 'english');
     if (PAGE_PARAMS.get('sound') && !SOUND) log(`?sound=${PAGE_PARAMS.get('sound')} is not known in this build (known: new, dll); the normal sound is used instead.`, 'env');
     if (D3D8WRAP_IGNORED) log(`?d3d8wrap=${D3D8WRAP_IGNORED} is not known in this build (known: merge, adaptive, drop, skip4, rprof, rhold, rprof2, rlog, rstats, rsplit, radapt, radapt0, rfuse, off); the default wrapper (${D3D8WRAP}) is used instead.`, 'env');
@@ -3375,7 +3380,7 @@
 
   // Builds the zip from the stored blocks, a batch at a time, and downloads it.
   async function downloadStoredJitCache() {
-    const button = $('jit-save');
+    const button = testButton('jit-save');
     button.disabled = true;
     try {
       const meta = await readJitMeta();
@@ -3506,12 +3511,24 @@
     }
   }
 
+  // Buttons that only a test switch needs are not in index.html. They are made here, and only called for when that
+  // switch is on, so no other address shows them.
+  function testButton(id) {
+    let button = $(id);
+    if (!button) {
+      button = document.createElement('button');
+      button.type = 'button';
+      button.id = id;
+      $('stop').parentElement.append(button);
+    }
+    return button;
+  }
+
   async function offerStoredJitCache() {
     const meta = await readJitMeta();
     if (!meta || !meta.complete) return;
-    const button = $('jit-save');
+    const button = testButton('jit-save');
     button.textContent = `Download recorded JIT cache (${meta.count} blocks, ${meta.engine})`;
-    button.hidden = false;
     button.onclick = downloadStoredJitCache;
     log(`A recorded JIT cache is stored (${meta.count} blocks, engine ${meta.engine}, recorded ${meta.savedAt}). Press "${button.textContent}" to download it.`, 'jit');
   }
@@ -3605,7 +3622,7 @@
   // Ends the recording: stores what is left plus the block list, then reloads the page so the
   // emulator's memory is freed. The fresh page offers the download.
   async function saveJitCache() {
-    const button = $('jit-save');
+    const button = testButton('jit-save');
     button.disabled = true;
     try {
       if (jitRec.failed) throw new Error('writing to browser storage failed during the run (see the log above)');
@@ -3787,8 +3804,8 @@
     try { localStorage.setItem(TRACK_FLAG, '1'); } catch { /* the button then only shows until the reload */ }
   }
   function showTrackerButton(file, kept) {
-    const button = $('track-save');
-    button.hidden = false; button.disabled = false;
+    const button = testButton('track-save');
+    button.disabled = false;
     button.textContent = `Save tracker file (${(file.blob.size / 1048576).toFixed(1)} MB${file.at ? `, ${new Date(file.at).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}` : ''})`;
     button.onclick = () => {
       saveFile(file.blob, file.name);
@@ -3887,11 +3904,11 @@
     $('setup').addEventListener('change', saveSettings);
     $('stop').addEventListener('click', stop);
     if (RECORDING) {
-      $('jit-save').hidden = false;
-      $('jit-save').onclick = saveJitCache;
+      testButton('jit-save').textContent = 'Save Wine-only JIT cache';
+      testButton('jit-save').onclick = saveJitCache;
+      offerStoredJitCache();
     }
-    offerStoredJitCache();
-    offerKeptTrackerFile();
+    if (TRACK) offerKeptTrackerFile(); // the file stays on the device, but only ?track=1 offers it
     logStorageReport();
     if (RECORDING) {
       // A new run records new blocks, so the button goes back to saving them.
