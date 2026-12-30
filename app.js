@@ -163,7 +163,7 @@
     'front.anm', 'music01.anm', 'music02.anm', 'replay00.anm', 'result01.anm', 'text.anm',
     'title01.anm', 'title01s.anm', 'title04.anm', 'title04s.anm',
   ];
-  const BUILD_ID = '20261230a';
+  const BUILD_ID = '20261230b';
 
   // Fetches one file of the site as bytes; null when it is not there.
   async function fetchSiteBytes(url) {
@@ -1664,7 +1664,7 @@
     }
     navigator.serviceWorker?.addEventListener('controllerchange', () => log('Service worker changed', 'page'));
 
-    log('Build 20261229b (Boxedwine 26R2, Wine 11 image)', 'env');
+    log(`Build ${BUILD_ID} (Boxedwine 26R2, Wine 11 image)`, 'env');
     if (STREAM) {
       const credit = document.createElement('p');
       credit.id = 'patch-credit';
@@ -1695,6 +1695,7 @@
       }
     });
     $('log-download').addEventListener('click', () => {
+      if (downloadWouldHurt()) return;
       stallWatch.pictures?.summary('since the last summary');
       const link = document.createElement('a');
       link.href = URL.createObjectURL(new Blob([entries.join('\n')], { type: 'text/plain' }));
@@ -1703,7 +1704,7 @@
       setTimeout(() => URL.revokeObjectURL(link.href), 30000);
     });
     $('log-earlier').addEventListener('click', () => {
-      if (!earlierLog) return;
+      if (!earlierLog || downloadWouldHurt()) return;
       const link = document.createElement('a');
       link.href = URL.createObjectURL(earlierLog);
       link.download = 'anytouhou-earlier-log.txt';
@@ -2431,6 +2432,7 @@
         onMessage: (text) => log(text, 'install'),
         confirm: (question) => window.confirm(question),
         findOriginal: FIND_ORIGINAL,
+        filesOnDisk: MANY_GAMES ? lazyOptions() : null,
         chooseLibrary: MANY_GAMES && !legacy
           ? async (files) => { const place = await chooseLibrary(files); target = place.library; return place; }
           : null,
@@ -3273,6 +3275,25 @@
   // ---------- Launch, run, stop ----------
 
 
+  // Big game files stay in browser storage. On by default on iPad/iPhone, on devices with 4 GB or less and with ?lean=1; ?lazy=0 turns it off.
+  function lazyOptions() {
+    const wanted = PAGE_PARAMS.get('lazy') === '1' || PAGE_PARAMS.get('lazybgm') === '1' || (PAGE_PARAMS.get('lazy') !== '0' && (LOW_MEMORY_DEVICE || LEAN));
+    return wanted
+      ? {
+        minSize: (Number(PAGE_PARAMS.get('lazymin')) || 4096) * 1024,
+        cacheBytes: (Number(PAGE_PARAMS.get('lazycache')) || 16) * 1048576,
+        log: (text) => log(text, 'memory'),
+      }
+      : null;
+  }
+
+  // Safari on the iPad reloaded the page when a file was downloaded while a game was loading (2026-12-30).
+  function downloadWouldHurt() {
+    if (!MANY_GAMES || !IS_TOUCH_APPLE || !started) return false;
+    setStatus('Safari can reload the page and stop the game when it downloads a file now. Press Stop and reload first, or use "Copy all" in the Log.');
+    return true;
+  }
+
   async function launch(event) {
     event.preventDefault();
     if (started) return;
@@ -3327,6 +3348,15 @@
         throw new Error('There is no saved game. Choose a .zip first.');
       }
 
+      if (MANY_GAMES && lazyOptions()) {
+        const before = performance.now();
+        const bytes = await Dock.installer.storeOnDisk({
+          library, manifest, filesOnDisk: lazyOptions(),
+          onProgress: (done, total) => { $('dock-status').textContent = `Preparing the big files, only this once: ${Math.floor(done / total * 100)}% (${megabytes1(done)} of ${megabytes1(total)} MB)`; },
+        });
+        if (bytes) log(`Prepared ${megabytes1(bytes)} MB of big files in ${Math.round(performance.now() - before)} ms.`, 'install');
+      }
+
       setStatus('Checking Boxedwine files…');
       await checkFiles();
       $('base-reload').disabled = true;
@@ -3353,14 +3383,7 @@
 
       setStatus('Loading the game into the emulator…');
       const root = `${Config.d_drive}/${GAME_DIR}`;
-      const wantLazy = PAGE_PARAMS.get('lazy') === '1' || PAGE_PARAMS.get('lazybgm') === '1' || (PAGE_PARAMS.get('lazy') !== '0' && (LOW_MEMORY_DEVICE || LEAN)); // lazy is on by default on iPad/iPhone, on devices with 4 GB or less and with ?lean=1; ?lazy=0 turns it off
-      const lazy = wantLazy
-        ? {
-          minSize: (Number(PAGE_PARAMS.get('lazymin')) || 4096) * 1024,
-          cacheBytes: (Number(PAGE_PARAMS.get('lazycache')) || 16) * 1048576,
-          log: (text) => log(text, 'memory'),
-        }
-        : null;
+      const lazy = lazyOptions();
       log(`Device memory class: ${LOW_MEMORY_DEVICE ? 'low' : 'normal'} (${IS_TOUCH_APPLE ? 'Apple touch device' : DEVICE_MEMORY_GB ? `browser says ${DEVICE_MEMORY_GB} GB` : IS_ANDROID ? 'Android, browser does not say' : 'browser does not say'})`, 'memory');
       if (lazy) log('Lazy files are on: big game files stay in browser storage and are read when the game asks for them.', 'memory');
       let english = null;
@@ -4069,6 +4092,7 @@
     });
     $('install-cancel').addEventListener('click', () => installAbort?.abort());
     $('install-report').addEventListener('click', () => {
+      if (downloadWouldHurt()) return;
       downloadText('anytouhou-install-report.json', JSON.stringify(lastReport, null, 2));
     });
     try {

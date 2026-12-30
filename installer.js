@@ -221,11 +221,13 @@
 
   // ---------- Install ----------
 
+  // filesOnDisk: { minSize }: big files are stored the way loadIntoDrive needs them (see blobsOf), so that the first
+  // launch does not have to write them all again while the emulator fills the memory.
   // options: library, archive, name, signal, onProgress(state), onMessage(text),
   //          confirm(question) -> boolean, trusted (migration of an existing save)
   //          chooseLibrary(files) -> { library, existing, repair }: where this game belongs, and the copy already
   //          installed there. The same copy is not installed again; another copy takes over its saves.
-  async function install({ library, archive: openArchive, name, signal, onProgress, onMessage = () => {}, confirm, trusted = false, chooseLibrary = null, findOriginal = false }) {
+  async function install({ library, archive: openArchive, name, signal, onProgress, onMessage = () => {}, confirm, trusted = false, chooseLibrary = null, findOriginal = false, filesOnDisk = null }) {
     const tracker = createTracker('install', name, onProgress);
     let id = null;
     try {
@@ -310,6 +312,7 @@
       await library.putInstall(manifest);
 
       let buffer = new Uint8Array(CHUNK);
+      let asBlobs = Boolean(filesOnDisk && supportsSyncBlob());
       for (const [index, entry] of archive.files.entries()) {
         checkAbort(signal);
         const record = {
@@ -332,9 +335,20 @@
           tracker.update({ phase: 'writing' });
           const started = now();
           // slice() copies exactly what is used; storing a view would store all 4 MB.
-          const copy = buffer.buffer.slice(0, used);
-          await library.putChunk(id, index, chunks, copy);
-          release(copy); // IndexedDB took its own copy
+          if (asBlobs && isLazyCandidate(entry, filesOnDisk)) {
+            try {
+              await library.putChunk(id, index, chunks, new Blob([buffer.subarray(0, used)]));
+            } catch (error) {
+              if (error?.name === 'QuotaExceededError') throw error;
+              asBlobs = false; // this browser cannot store Blobs: store it the plain way
+              onMessage(`Big files are stored the plain way (${error?.message || error}).`);
+            }
+          }
+          if (!asBlobs || !isLazyCandidate(entry, filesOnDisk)) {
+            const copy = buffer.buffer.slice(0, used);
+            await library.putChunk(id, index, chunks, copy);
+            release(copy); // IndexedDB took its own copy
+          }
           timing.write = (timing.write || 0) + now() - started;
           chunks++;
           used = 0;
@@ -481,6 +495,34 @@
       blobs.push(stored);
     }
     return blobs;
+  }
+
+  // The same for a game that was installed before the install did this. Run before the emulator is loaded, while there
+  // is memory to spare. Goes on where it stopped if the page was closed in the middle.
+  async function storeOnDisk({ library, manifest, filesOnDisk, onProgress }) {
+    if (!supportsSyncBlob()) return 0;
+    const todo = [];
+    for (const [index, file] of manifest.files.entries()) {
+      if (!isLazyCandidate(file, filesOnDisk)) continue;
+      if (!(await library.getChunk(manifest.id, index, file.chunks - 1) instanceof Blob)) todo.push([index, file]); // done front to back
+    }
+    const total = todo.reduce((sum, [, file]) => sum + file.size, 0);
+    let done = 0;
+    for (const [index, file] of todo) {
+      for (let c = 0; c < file.chunks; c++) {
+        const stored = await library.getChunk(manifest.id, index, c);
+        if (!stored) throw Object.assign(new Error(`The stored game is damaged at ${file.path}. Install the zip again.`), { damaged: true });
+        const length = stored.size ?? stored.byteLength;
+        if (!(stored instanceof Blob)) {
+          await library.putChunk(manifest.id, index, c, new Blob([stored]));
+          release(stored);
+          await breathe();
+        }
+        done += length;
+        onProgress(done, total);
+      }
+    }
+    return total;
   }
 
   function createLazyFiles({ FS, manifest, cacheBytes = 32 * 1024 * 1024, log = () => {} }) {
@@ -1003,5 +1045,5 @@
     };
   }
 
-  Dock.installer = { install, viewsOfArchive, viewsOfInstall, loadIntoDrive, createLeanFile, supportsSyncBlob, createSaveSync, createTracker, journal, PHASES, CHUNK };
+  Dock.installer = { install, viewsOfArchive, viewsOfInstall, storeOnDisk, loadIntoDrive, createLeanFile, supportsSyncBlob, createSaveSync, createTracker, journal, PHASES, CHUNK };
 })();
