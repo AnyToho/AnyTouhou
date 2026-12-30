@@ -71,9 +71,9 @@ clearing the site's data deletes them.
 - [x] Don't load Touhou 6's translation for programs the site doesn't recognise
 
 **More games and devices**
-- [ ] Test Touhou 7 and later with real copies (only Touhou 6 has been played so far)
-- [ ] When a .zip also holds mods and patches, find the original game in it (built, try it with `?games=many`; waits for a test with a real Touhou 7)
-- [ ] Any number of games, each with its own scores and replays; only the game played last takes up space (built, try it with `?games=many`; waits for a test on the iPad)
+- [ ] Test Touhou 8 and later with real copies (Touhou 6 and 7 have been played)
+- [ ] When a .zip also holds mods and patches, find the original game in it (built; the original program was found in a real Touhou 7, a .zip with several mods still needs a test)
+- [x] Any number of games, each with its own scores and replays; only the game played last takes up space (tested on the iPad)
 - [ ] Add the spin-off games to the game list
 - [ ] Gamepad support
 - [ ] Pause when the tab is hidden

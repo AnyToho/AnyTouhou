@@ -19,12 +19,12 @@
   <script src="thcrap-bake.js?v=20261230e" defer></script>
   <script src="thcrap-repos.js?v=20261230e" defer></script>
   <script src="thcrap-stream.js?v=20261230e" defer></script>
-  <script>if (/[?&]games=many(&|$)/.test(location.search)) document.write('<script src="game-versions.js?v=20261229e" defer><\/script>');</script>
-  <script src="games.js?v=20261229e" defer></script>
+  <script>if (!/[?&]games=one(&|$)/.test(location.search)) document.write('<script src="game-versions.js?v=20261229e" defer><\/script>');</script>
+  <script src="games.js?v=20261230f" defer></script>
   <script src="storage.js?v=20261230c" defer></script>
   <script src="installer.js?v=20261230e" defer></script>
   <script src="anytouhou-midi.js?v=20261228i" defer></script>
-  <script src="app.js?v=20261230e" defer></script>
+  <script src="app.js?v=20261230f" defer></script>
 </head>
 <body>
   <header>
@@ -158,13 +158,13 @@
         <p>To rearrange, press "Edit", drag a control, and use the slider to resize it.
           It stays selected until you tap an empty area. Controls do not send keys while
           editing, but the game keeps running, so pause it first.</p>
-        <p>One game is saved, only in this browser on this device. To install, choose a
-          zip and press Launch. The page reloads when the install is verified;
-          press Launch again to play. A new install replaces the old game only after it
-          passes verification, and the old game's scores and replays go with it.
-          To keep them, press Launch without choosing files. Changed game files are
-          saved every few seconds. Quit from the game's menu, wait a few seconds, then
-          press "Stop and reload". Clearing site data deletes everything.</p>
+        <p>To install, choose a zip and press Launch. The page reloads when the install is
+          verified; press Launch again to play. Only the game you installed last stays
+          here whole. The scores and replays of every game are kept, so keep the zips:
+          to play another game again, choose its zip and it goes on where you left off.
+          Everything is saved only in this browser on this device, every few seconds.
+          Quit from the game's menu, wait a few seconds, then press "Stop and reload".
+          Clearing site data deletes everything, scores and replays too.</p>
       </details>
 
       <details class="panel">

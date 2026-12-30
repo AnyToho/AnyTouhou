@@ -35,8 +35,9 @@
   //   lean=1          test switch: use less memory (see LEAN below); added 2026-12-25
   //   jitshare=1      engines jit and jitLegacy also use the merged JIT cache recorded on jitLegacyNoTail (default before 20261216d; off now because it gave rougher frame pacing on Android)
   //   track=1         full tracker: measures every part of every picture and makes one file at Stop (anytouhou-tracker.js); track=times: only picture lengths
-  //   games=many      play any number of games in turn: only the last one is kept whole, the scores and replays of every game stay (see MANY_GAMES below)
-  //   original=0      with games=many: do not look for the original program and do not leave out DLLs of mods
+  //   games=one       the storage from before 2026-12-30 (one game, installing another replaces it with its scores). Default now: any number of games in turn,
+  //                   only the last one is kept whole, the scores and replays of every game stay (see MANY_GAMES below); it was the switch ?games=many
+  //   original=0      do not look for the original program and do not leave out DLLs of mods
   //   watch=off       switch off the page's own diagnostics (stall watch, [jit] lines, memory report), to see whether they cost any speed
   //   glthread=0      draw Direct3D on the main thread instead of the engine's GL thread
   //   autopilot=1     hide the picture and play by itself (menus, then shooting and moving about) for autominutes=N minutes (default 4) after autowait=N seconds (default 45); for recording the JIT cache without watching
@@ -152,7 +153,7 @@
   const ENGLISH_IMAGES = PAGE_PARAMS.get('images') !== '0'; // menu, HUD and title picture translations; ?images=0 turns them off
   // Games thcrap-bake.js can put the patch into. Other games start as they are.
   const ENGLISH_GAMES = new Set(['th06', 'th07']);
-  const BUILD_ID = '20261230e';
+  const BUILD_ID = '20261230f';
 
   // The English patch data for one game, from the Touhou Patch Center's servers or, when they do not answer, as kept
   // in this browser from an earlier start. Throws when there is neither.
@@ -220,13 +221,13 @@
   const REPORT_KEY = 'anytouhou-last-report';
   const NOTICE_KEY = 'anytouhou-notice';
   const LOCK_NAME = 'anytouhou-library';
-  // With ?games=many every game has a database of its own: anytouhou-library-th07 and so on. The game
-  // installed before this existed stays in HOME_LIBRARY, unmoved. A page without the switch only knows
+  // Every game has a database of its own: anytouhou-library-th07 and so on. The game
+  // installed before this existed stays in HOME_LIBRARY, unmoved. A page with ?games=one only knows
   // HOME_LIBRARY, and its clean-up deletes every install there but the current one, so games must not share it.
   // ONE GAME: only the game played last is kept whole. When another one is installed or started, the files of the
   // others are removed and only their saves stay, each in its game's own database (manifest.savesOnly, see
   // freeGame in installer.js). The player's .zip brings such a game back, with its saves.
-  const MANY_GAMES = PAGE_PARAMS.get('games') === 'many';
+  const MANY_GAMES = PAGE_PARAMS.get('games') !== 'one';
   const FIND_ORIGINAL = MANY_GAMES && PAGE_PARAMS.get('original') !== '0'; // see choose in games.js
   const HOME_LIBRARY = 'anytouhou-library';
   const SLOT_PREFIX = `${HOME_LIBRARY}-`;
@@ -250,8 +251,8 @@
   let engineLoaded = false;
   let baseLoading = false;
   let savedGame;          // { name, legacy? }; null = none, undefined = unknown
-  let playViews = [];     // ?games=many: which program each game in the install is played with
-  let savedGames = [];    // ?games=many: [{ library, id, title, name, manifest }]
+  let playViews = [];     // which program each game in the install is played with
+  let savedGames = [];    // [{ library, id, title, name, manifest }]
   let manifest = null;    // the install loaded into the emulator
   let saveSync = null;
   let saveTimer = null;
@@ -2117,7 +2118,7 @@
     return found.sort((a, b) => String(b.manifest.createdAt).localeCompare(String(a.manifest.createdAt))); // newest first
   }
 
-  // One game can be here twice, when it was also installed on a page without ?games=many. The copy with the
+  // One game can be here twice, when it was also installed before 2026-12-30 or with ?games=one. The copy with the
   // most saves is used, then the one played last, then the newest. The other one stays and can be chosen in the list.
   function pickSaved(games, id) {
     let last = null;
@@ -2398,7 +2399,7 @@
       savedGames = await findSavedGames();
     }
     let legacy = null;
-    let target = null; // ?games=many: the library this game went to
+    let target = null; // the library this game went to
     let name = source?.name;
     if (!source) {
       legacy = await Dock.storage.openLegacySave();

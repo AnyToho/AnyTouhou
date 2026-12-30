@@ -6,8 +6,8 @@
   'use strict';
   const Dock = (globalThis.Dock ||= {});
 
-  // The test switch ?games=many (see MANY_GAMES in app.js). Without it this file works exactly as before.
-  const MANY_GAMES = /[?&]games=many(&|$)/.test(globalThis.location?.search || '');
+  // On unless the address says ?games=one (see MANY_GAMES in app.js).
+  const MANY_GAMES = !/[?&]games=one(&|$)/.test(globalThis.location?.search || '');
   const LATER_GAMES = [
     ['th07', 'Touhou 7: Perfect Cherry Blossom'],
     ['th08', 'Touhou 8: Imperishable Night'],
@@ -165,7 +165,7 @@
     return { id: `other-${hash.toString(16).padStart(16, '0')}`, title: null, roots: {}, known: false };
   }
 
-  // ---------- Which copy is the original? (?games=many) ----------
+  // ---------- Which copy is the original? ----------
 
   // People often pack a whole folder: the original game, a program changed by a patch, a second copy in English,
   // loaders and picture mods. Names cannot tell them apart, so the programs are compared with the known fingerprints
