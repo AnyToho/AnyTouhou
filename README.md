@@ -25,8 +25,8 @@ clearing the site's data deletes them.
 ## What works
 
 - Touhou 6 is the only game I've played on it personally. Later games are not tested yet (I need to beat th06 personally)
-- Touhou 6 shows its dialogue and endings in English, using the
-  [Touhou Patch Center](https://www.thpatch.net/)'s translation. All credit for it goes to their translators.
+- Touhou 6 shows its dialogue, endings and menu pictures in English. The translation comes straight from the
+  [Touhou Patch Center](https://www.thpatch.net/)'s servers. All credit for it goes to their translators.
 
 ## To do
 
@@ -64,10 +64,11 @@ clearing the site's data deletes them.
 
 **English patch**
 - [ ] Spell card names, stage titles, boss names and music titles in Touhou 6
-- [ ] Menu pictures, only once there is written permission for them
+- [x] English menu pictures in Touhou 6, loaded from the Touhou Patch Center
+- [ ] English patch for Touhou 7 (built; waits for a test with a real copy)
 - [ ] One Touhou 6 line still loses its question mark, because the text box is too narrow
-- [ ] English patch for games after Touhou 6
-- [ ] Don't load Touhou 6's translation for programs the site doesn't recognise
+- [ ] English patch for games after Touhou 7
+- [x] Don't load Touhou 6's translation for programs the site doesn't recognise
 
 **More games and devices**
 - [ ] Test Touhou 7 and later with real copies (only Touhou 6 has been played so far)
@@ -100,5 +101,5 @@ Copyright (c) 2026 ToFo (GitHub: AnyToho).
 - Engine source: see [SOURCE.md](SOURCE.md). Other people's code and data used here:
   see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 - Unofficial fan project. Touhou Project is by ZUN / Team Shanghai Alice. No game files are
-  included; use copies you own. The English patch data under `thcrap/repos/` is not AnyTouhou's work and
-  not GPL; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for what it is and what is still unconfirmed.
+  included; use copies you own. The English patch is not AnyTouhou's work, not GPL and not in this repository;
+  see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for where it comes from and what is still unconfirmed.

@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Copyright (c) 2026 ToFo (GitHub: AnyToho)
-// Reads a thcrap patch folder from the site, in thcrap's own layout:
+// Reads thcrap patches in thcrap's own layout (thcrap-stream.js gets the files):
 //
 //   thcrap/repos/<author>/<patch>/patch.js      name, dependencies
 //   thcrap/repos/<author>/<patch>/files.js      every file of the patch with its CRC-32
-//   thcrap/repos/<author>/<patch>/<game>/...    the files for one game (thXX)
+//   thcrap/repos/<author>/<patch>/<game>/...    the files for one game (thXX); from Touhou 7 on, pictures
+//                                               have the folder they have inside the game's sprite files
 //
-// Copy the folders of a thcrap install as they are; nothing needs renaming or converting.
 // Patches are stacked the way thcrap stacks them: a patch's dependencies first, the patch
 // itself last, and a later patch wins when two patches have the same file.
 //
@@ -63,10 +63,10 @@
   //                   patch.js and files.js themselves)
   //   game            'th06'
   //   patch           'thpatch/lang_en' (the language patch; its dependencies are found from patch.js)
-  // Returns null when the patch is not on the site at all, otherwise
+  // Returns null when the patch could not be fetched at all, otherwise
   //   { stack, patches, images, scripts, report }
   //   patches  { 'msg1.dat': <parsed jdiff>, ... }      (names without .jdiff)
-  //   images   { 'front.png': Uint8Array, ... }          (pictures and .anm files, lower case)
+  //   images   { 'front.png': Uint8Array, ... }          (pictures and .anm files, lower case, with their folder)
   //   scripts  names of .js data files that exist for the game but are not applied yet
   async function load({ fetchBytes, game, patch = DEFAULT_PATCH, log = () => {}, base = BASE }) {
     const started = Date.now();
@@ -93,7 +93,7 @@
     if (!meta.get(patch)) return null;
 
     const missing = [...meta].filter(([, info]) => !info).map(([id]) => id);
-    if (missing.length) log(`Not on the site, skipped: ${missing.join(', ')}.`);
+    if (missing.length) log(`Could not be fetched, skipped: ${missing.join(', ')}.`);
 
     // The stack, lowest first. Each patch's files.js lists what it has.
     const chosen = new Map(); // 'name under the game folder' -> { patch, crc }
@@ -105,8 +105,9 @@
       let list;
       try { list = parseJson(raw); } catch (error) { log(`Patch ${id}: files.js is not valid JSON (${error.message}); skipped.`); continue; }
       for (const [path, crc] of Object.entries(list)) {
-        if (!path.startsWith(prefix) || path.indexOf('/', prefix.length) !== -1) continue;
+        if (!path.startsWith(prefix)) continue;
         const name = path.slice(prefix.length);
+        if (name.includes('/') && !/\.png$/i.test(name)) continue; // other files in folders are of no use here
         if (crc === null) { chosen.delete(name); continue; } // thcrap lists a deleted file as null
         chosen.set(name, { patch: id, crc });
       }
@@ -142,7 +143,7 @@
       ms: Date.now() - started,
     };
     log(`thcrap patch stack for ${game}: ${order.join(' > ')}; ${report.texts} text files and ${report.pictures} picture files found (${report.ms} ms).`);
-    if (bad.length) log(`Listed in files.js but missing or broken on the site: ${report.unreadable.join(', ')}.`);
+    if (bad.length) log(`Listed in files.js but missing or broken: ${report.unreadable.join(', ')}.`);
     if (crcDiffers.length) log(`Differs from the CRC in files.js (partly uploaded or edited?): ${report.crcDiffers.join(', ')}.`);
     if (scripts.length) log(`Script data not applied yet (needs thcrap's in-game hooks): ${report.scripts.join(', ')}.`);
     return { stack: order, patches, images, scripts: report.scripts, report };

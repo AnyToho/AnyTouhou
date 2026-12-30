@@ -42,8 +42,8 @@
   //   autopilot=1     hide the picture and play by itself (menus, then shooting and moving about) for autominutes=N minutes (default 4) after autowait=N seconds (default 45); for recording the JIT cache without watching
   //   record=1        record the JIT cache; a button then saves a Wine-only copy (see saveJitCache)
   //   lazy=1          keep the game's big files (music and so on) in browser storage and read them when the game asks, not in memory (see createLazyFiles); lazybgm=1 means the same
-  //   english=0       turn the install-time English text patch (TH06 dialogue and endings) off
-  //   patch=stream    test switch: get the English patch from the Touhou Patch Center's servers (thcrap-stream.js). Added 2026-12-28
+  //   english=0       turn the English patch (dialogue, endings, pictures; TH06 and TH07) off. It always comes from the
+  //                   Touhou Patch Center's servers (thcrap-stream.js); ?patch=stream was the switch for that until 2026-12-30
   //   images=0        keep the English text patch but leave the menu and picture translations off (TH06)
   //   hold=N          touch controls: a key stays down at least N ms (default 30; 110 was the old value)
   //   lazycache=N     with lazy: MB of recently read blocks kept in memory (default 16)
@@ -148,69 +148,39 @@
   // adaptive: a test layer above the merge wrapper that also reorders draws where the picture cannot change (d3d8adaptive/).
   // breaks=1: record what stops the merge wrapper from bundling draws, and keep every log line.
   const BREAKS = PAGE_PARAMS.get('breaks') === '1' && D3D8WRAP === 'merge';
-  const ENGLISH = PAGE_PARAMS.get('english') !== '0'; // install-time English text patch for TH06 (thcrap-bake.js); ?english=0 turns it off
+  const ENGLISH = PAGE_PARAMS.get('english') !== '0'; // English patch (thcrap-stream.js, thcrap-repos.js, thcrap-bake.js); ?english=0 turns it off
   const ENGLISH_IMAGES = PAGE_PARAMS.get('images') !== '0'; // menu, HUD and title picture translations; ?images=0 turns them off
-  const STREAM = ENGLISH && PAGE_PARAMS.get('patch') === 'stream'; // see thcrap-stream.js
-  // Games that have a text and picture handler in thcrap-bake.js. Other games start as they are.
-  const ENGLISH_GAMES = new Set(['th06']);
-  // Old flat layout, used only when thcrap/repos/ is not on the site: these picture and layout files are looked
-  // for in patches/th06-en-img/ first and next to index.html second; a missing file is skipped.
-  const LEGACY_ENGLISH_IMAGE_FILES = [
-    'ascii.png', 'front.png', 'music00.png', 'replay00.png', 'result00.png', 'result02.png', 'result03.png',
-    'select01.png', 'select02.png', 'select03.png', 'select04.png', 'select05.png', 'slpl00b.png', 'slpl01b.png',
-    'staff01.png', 'staff02.png', 'staff03.png', 'ti_bgm.png', 'ti_bossname.png', 'ti_bosstitle.png', 'ti_sttitle.png',
-    'title02.png', 'title03.png', 'title04.png', 'title04s.png', 'th06logo.jpg',
-    'front.anm', 'music01.anm', 'music02.anm', 'replay00.anm', 'result01.anm', 'text.anm',
-    'title01.anm', 'title01s.anm', 'title04.anm', 'title04s.anm',
-  ];
-  const BUILD_ID = '20261230d';
+  // Games thcrap-bake.js can put the patch into. Other games start as they are.
+  const ENGLISH_GAMES = new Set(['th06', 'th07']);
+  const BUILD_ID = '20261230e';
 
-  // Fetches one file of the site as bytes; null when it is not there.
-  async function fetchSiteBytes(url) {
-    try {
-      const reply = await fetch(`${url}${url.includes('?') ? '&' : '?'}v=${BUILD_ID}`);
-      return reply.ok ? new Uint8Array(await reply.arrayBuffer()) : null;
-    } catch { return null; }
+  // The English patch data for one game, from the Touhou Patch Center's servers or, when they do not answer, as kept
+  // in this browser from an earlier start. Throws when there is neither.
+  async function loadEnglishData(game) {
+    const english = { game, patches: {}, log: (text) => log(text, 'english') };
+    const stream = await Dock.thcrapStream.create({ game, crc32: Dock.thcrapRepos.crc32, log: english.log });
+    const found = await Dock.thcrapRepos.load({ fetchBytes: stream.fetchBytes, game, log: english.log });
+    if (!found || !Object.keys(found.patches).length) throw new Error('the Touhou Patch Center cannot be reached');
+    await stream.finish();
+    english.patches = found.patches;
+    if (ENGLISH_IMAGES && Object.keys(found.images).length) english.images = found.images;
+    else if (!ENGLISH_IMAGES) log('English pictures are off (?images=0).', 'english');
+    return english;
   }
 
-  // The English patch data for one game: thcrap's own folder layout first (thcrap/repos/...), the old flat
-  // files (patches/th06-en.json plus loose pictures) only when that folder is not on the site.
-  async function loadEnglishData(game) {
-    const english = { patches: {}, log: (text) => log(text, 'english') };
-    let found = null;
-    if (STREAM && Dock.thcrapStream) {
-      const stream = await Dock.thcrapStream.create({ game, crc32: Dock.thcrapRepos.crc32, fetchLocal: fetchSiteBytes, log: english.log });
-      found = await Dock.thcrapRepos.load({ fetchBytes: stream.fetchBytes, game, log: english.log });
-      await stream.finish();
-    } else if (Dock.thcrapRepos) found = await Dock.thcrapRepos.load({ fetchBytes: fetchSiteBytes, game, log: english.log });
-    if (found && Object.keys(found.patches).length) {
-      english.patches = found.patches;
-      if (ENGLISH_IMAGES && Object.keys(found.images).length) english.images = found.images;
-      else if (!ENGLISH_IMAGES) log('English pictures are off (?images=0).', 'english');
-      english.source = STREAM ? 'Touhou Patch Center' : 'thcrap/repos';
-      return english;
+  // Starts fetching the patch while the emulator loads. Resolves with the data, or null (logged; the game then stays as it is).
+  let englishProblem = ''; // said next to "Press Run"
+  async function fetchEnglish(game) {
+    if (!ENGLISH) { log('English patch is off (?english=0).', 'english'); return null; }
+    if (!game) return null; // not a game this site knows
+    if (!ENGLISH_GAMES.has(game)) { log(`English patch: not made for ${game} yet, so the game stays as it is.`, 'english'); return null; }
+    try {
+      return await loadEnglishData(game);
+    } catch (error) {
+      log(`English patch data could not be loaded (${error.message || error}); the game stays as it is.`, 'english');
+      englishProblem = ' The English patch could not be loaded this time (no connection to the Touhou Patch Center), so the game is in Japanese.';
+      return null;
     }
-    log('thcrap/repos/ is not on the site; using the older flat patch files.', 'english');
-    let response = await fetch(`patches/th06-en.json?v=${BUILD_ID}`);
-    if (!response.ok) response = await fetch(`th06-en.json?v=${BUILD_ID}`);
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    english.patches = await response.json();
-    english.source = 'flat files';
-    if (ENGLISH_IMAGES) {
-      const images = {};
-      await Promise.all(LEGACY_ENGLISH_IMAGE_FILES.map(async (name) => {
-        for (const where of ['patches/th06-en-img/', '']) {
-          const bytes = await fetchSiteBytes(`${where}${name}`);
-          if (bytes) { images[name] = bytes; return; }
-        }
-      }));
-      const have = Object.keys(images).length;
-      if (have) english.images = images;
-      log(have ? `English picture files loaded: ${have} of ${LEGACY_ENGLISH_IMAGE_FILES.length}.` : 'No English picture files were found on the site, so menu pictures stay Japanese.', 'english');
-    } else {
-      log('English pictures are off (?images=0).', 'english');
-    }
-    return english;
   }
   const D3D8WRAP_ZIP = D3D8WRAP ? `d3d8wrap-${BREAKS ? 'breaks' : D3D8WRAP}.zip` : ''; // overlay: C:/webgl/d3d8.dll (the wrapper), d3d8_real.dll (the original) and C:/d3d8wrap.cfg
   if (AUTOPILOT) document.documentElement.classList.add('blind');
@@ -1666,13 +1636,6 @@
     navigator.serviceWorker?.addEventListener('controllerchange', () => log('Service worker changed', 'page'));
 
     log(`Build ${BUILD_ID} (Boxedwine 26R2, Wine 11 image)`, 'env');
-    if (STREAM) {
-      const credit = document.createElement('p');
-      credit.id = 'patch-credit';
-      credit.innerHTML = 'English translation by the <a href="https://www.thpatch.net/" target="_blank" rel="noopener">Touhou Patch Center</a> community, loaded from their servers. All credit for it goes to them.';
-      document.querySelector('footer').append(credit);
-    }
-    else if (PAGE_PARAMS.has('patch')) log(ENGLISH ? `?patch=${PAGE_PARAMS.get('patch')} is not known in this build (known: stream); the English patch comes from this site.` : 'English is off (?english=0), so ?patch= does nothing.', 'english');
     if (PAGE_PARAMS.get('sound') && !['new', 'dll', 'old'].includes(PAGE_PARAMS.get('sound'))) log(`?sound=${PAGE_PARAMS.get('sound')} is not known in this build (known: new, dll, old); the normal sound is used instead.`, 'env');
     if (D3D8WRAP_IGNORED) log(`?d3d8wrap=${D3D8WRAP_IGNORED} is not known in this build (known: merge, adaptive, drop, skip4, rprof, rhold, rprof2, rlog, rstats, rsplit, radapt, radapt0, rfuse, off); the default wrapper (${D3D8WRAP}) is used instead.`, 'env');
     log(`Browser: ${navigator.userAgent}`, 'env');
@@ -2548,10 +2511,10 @@
         return;
       }
       list.value = custom;
-      setStatus('custom.exe selected. Press Run.');
+      setStatus(`custom.exe selected. Press Run.${englishProblem}`);
     } else if (main) {
       list.value = main;
-      setStatus(playViews.length && main === detected ? `${Dock.games.explain(playViews[0])} Press Run.` : 'Ready. Check the program, then press Run.');
+      setStatus(playViews.length && main === detected ? `${Dock.games.explain(playViews[0])} Press Run.${englishProblem}` : `Ready. Check the program, then press Run.${englishProblem}`);
     } else {
       const other = exeList.find((path) => baseName(path) !== 'custom.exe');
       if (other) list.value = other;
@@ -3326,6 +3289,7 @@
         throw new Error('Only the scores and replays of this game are on this device. Choose its .zip to play.');
       }
       if (MANY_GAMES) await freeOtherGames(library);
+      const englishData = fetchEnglish(manifest.game?.profileId);
 
       if (MANY_GAMES && lazyOptions()) {
         const before = performance.now();
@@ -3365,19 +3329,7 @@
       const lazy = lazyOptions();
       log(`Device memory class: ${LOW_MEMORY_DEVICE ? 'low' : 'normal'} (${IS_TOUCH_APPLE ? 'Apple touch device' : DEVICE_MEMORY_GB ? `browser says ${DEVICE_MEMORY_GB} GB` : IS_ANDROID ? 'Android, browser does not say' : 'browser does not say'})`, 'memory');
       if (lazy) log('Lazy files are on: big game files stay in browser storage and are read when the game asks for them.', 'memory');
-      let english = null;
-      const englishGame = manifest?.game?.profileId || 'th06';
-      if (!ENGLISH) {
-        log('English patch is off (?english=0).', 'english');
-      } else if (!ENGLISH_GAMES.has(englishGame)) {
-        log(`English patch: no text handler for ${englishGame} yet, so the game stays as it is.`, 'english');
-      } else {
-        try {
-          english = await loadEnglishData(englishGame);
-        } catch (error) {
-          log(`English patch data could not be loaded (${error.message || error}); the game stays as it is.`, 'english');
-        }
-      }
+      const english = await englishData;
       playViews = FIND_ORIGINAL ? await Dock.installer.viewsOfInstall(library, manifest) : [];
       for (const view of playViews) log(`${view.title}: ${view.run}. ${Dock.games.explain(view)}`, 'files');
       const report = await Dock.installer.loadIntoDrive({

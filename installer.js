@@ -886,6 +886,8 @@
   // BoxedWine reads this drive with ordinary file calls, so every file must be in
   // the Emscripten filesystem (in memory) while the game runs.
 
+  const BIG_ARCHIVE = 8 * 1048576; // Touhou 6's archives are smaller and stay in memory
+
   async function loadIntoDrive({ library, manifest, FS, root, onProgress, lazy = null, english = null, views = [] }) {
     const tracker = createTracker('load', manifest.name, onProgress);
     // english = { patches, log }: the stored game stays untouched; the English text patch is applied
@@ -898,9 +900,15 @@
     const imagesSkipped = new Set();
     const imagesWanted = englishOn && english.images ? Object.keys(english.images).map((name) => name.toLowerCase()).filter((name) => !/_a\.png$/.test(name)) : [];
     const englishSummary = { archives: 0, patchedArchives: 0, patchedFiles: 0, failed: 0, imageEntries: 0, imageFailed: 0, imageMs: 0 };
-    const isEnglishCandidate = (path) => englishOn && /\.dat$/i.test(path);
+    // Only the game's own archives, told by their first bytes: Touhou 7's music is a .dat of 444 MB, and loading that
+    // into memory to look for text would be the end of the tab on an iPad.
+    const isEnglishArchive = async (index, file) => {
+      if (!englishOn || !bake.archiveName(english.game).test(file.path)) return false;
+      const first = await library.getChunk(manifest.id, index, 0);
+      const head = new Uint8Array(first instanceof Blob ? await first.slice(0, 4).arrayBuffer() : first?.slice(0, 4) || 0);
+      return bake.isArchive(head);
+    };
     const applyEnglishTo = (path, bytes) => {
-      if (bytes.length < 16 || bytes[0] !== 0x50 || bytes[1] !== 0x42 || bytes[2] !== 0x47 || bytes[3] !== 0x33) return bytes; // not a PBG3 archive
       englishSummary.archives++;
       try {
         const started = performance.now();
@@ -969,7 +977,7 @@
       if (flags?.deleted || flags?.dir || hidden.has(file.path)) continue;
       if (flags) {
         place(file.path, new Uint8Array((await library.getChange(manifest.id, file.path)).data));
-      } else if (lazyFiles && isLazyCandidate(file, lazy) && !isEnglishCandidate(file.path)) {
+      } else if (lazyFiles && isLazyCandidate(file, lazy) && !(await isEnglishArchive(index, file))) {
         const full = `${root}/${file.path}`;
         FS.mkdirTree(parentOf(full));
         const blobs = await blobsOf(library, manifest, index, file, () => {
@@ -996,7 +1004,14 @@
         if (at !== file.size || Dock.archive.crc32(bytes) !== file.crc) {
           throw Object.assign(new Error(`The stored game is damaged at ${file.path}. Install the zip again.`), { damaged: true });
         }
-        place(file.path, isEnglishCandidate(file.path) ? applyEnglishTo(file.path, bytes) : bytes);
+        const ready = await isEnglishArchive(index, file) ? applyEnglishTo(file.path, bytes) : bytes;
+        if (lazyFiles && ready.length >= BIG_ARCHIVE && isLazyCandidate(file, lazy)) { // Touhou 7's: not kept in memory either
+          const full = `${root}/${file.path}`;
+          FS.mkdirTree(parentOf(full));
+          const blobs = [];
+          for (let from = 0; from < ready.length; from += manifest.chunkSize || CHUNK) blobs.push(new Blob([ready.subarray(from, from + (manifest.chunkSize || CHUNK))]));
+          lazyFiles.add(full, { ...file, size: ready.length }, blobs);
+        } else place(file.path, ready);
       }
       await breathe();
     }

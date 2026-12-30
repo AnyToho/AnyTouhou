@@ -1,20 +1,22 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Copyright (c) 2026 ToFo (GitHub: AnyToho)
 /*
- * AnyTouhou — install-time English patch for TH06 ("thcrap bake").
+ * AnyTouhou: English patch for TH06 and TH07 ("thcrap bake").
  *
  * What this does: it applies the data half of the thcrap English patch to the
- * player's OWN copy of the game while it is being installed, in the browser.
+ * copy of the player's OWN game that goes into the emulator, in the browser.
  * Nothing is uploaded and nothing runs per frame afterwards: the game simply
- * reads English dialogue out of its normal .DAT archives.
+ * reads English out of its normal archives. The patch itself comes from the
+ * Touhou Patch Center's servers (thcrap-stream.js), none of it is in this file.
  *
- * Covered here: PBG3 (.DAT) read/repack, th06 dialogue (msg*.dat) and ending
- * (*.end) text patches (.jdiff files from thpatch/lang_en).
+ * Covered here:
+ *   TH06: archives (PBG3), dialogue (msg*.dat), endings (*.end), pictures (loose PNG files)
+ *   TH07: archive (PBG4), dialogue and endings as in TH06, pictures (textures inside .anm files)
  * Not covered here (thcrap does these with native hooks): spell card names,
  * stage titles, music titles, text alignment.
  *
  * Format references: thtk (thdat06.c, thlzss.c, bits.c) and thcrap
- * (thcrap_tsa/src/th06_msg.cpp, layout.cpp). This is a re-implementation in
+ * (thcrap_tsa/src/th06_msg.cpp, layout.cpp, anm.cpp). This is a re-implementation in
  * JavaScript, not a copy of their code.
  *
  * Works in a window, a Web Worker, or Node (module.exports).
@@ -61,17 +63,24 @@
 
   class BitWriter {
     constructor() {
-      this.bytes = [];
+      this.buf = new Uint8Array(4096);
+      this.len = 0;
       this.acc = 0;
       this.nbits = 0;
     }
-    write(n, value) {
-      for (let i = n - 1; i >= 0; i--) {
-        const bit = Math.floor(value / Math.pow(2, i)) & 1;
-        this.acc = (this.acc << 1) | bit;
-        this.nbits++;
+    write(n, value) { // n <= 32
+      while (n > 0) {
+        const take = Math.min(n, 8 - this.nbits);
+        n -= take;
+        this.acc = (this.acc << take) | (Math.floor(value / 2 ** n) & ((1 << take) - 1));
+        this.nbits += take;
         if (this.nbits === 8) {
-          this.bytes.push(this.acc & 0xff);
+          if (this.len === this.buf.length) {
+            const more = new Uint8Array(this.buf.length * 2);
+            more.set(this.buf);
+            this.buf = more;
+          }
+          this.buf[this.len++] = this.acc;
           this.acc = 0;
           this.nbits = 0;
         }
@@ -86,34 +95,32 @@
       this.write(size * 8, v);
     }
     finish() {
-      while (this.nbits !== 0) this.write(1, 0);
-      return Uint8Array.from(this.bytes);
+      if (this.nbits) this.write(8 - this.nbits, 0);
+      return this.buf.slice(0, this.len);
     }
   }
 
   // ---------------------------------------------------------------- lzss ---
   function unlzss(u8, start, outSize) {
     const out = new Uint8Array(outSize);
-    const dict = new Uint8Array(DICT_SIZE);
-    let head = 1;
     let w = 0;
-    const br = new BitReader(u8, start);
+    let pos = start;
+    let acc = 0; // the next bits, `have` of them, most significant first
+    let have = 0;
     while (w < outSize) {
-      if (br.read(1)) {
-        const c = br.read(8);
-        out[w++] = c;
-        dict[head] = c;
-        head = (head + 1) & DICT_MASK;
+      while (have < 18) { acc = ((acc << 8) | (pos < u8.length ? u8[pos] : 0)) & 0x3ffffff; pos++; have += 8; }
+      if ((acc >> (have - 1)) & 1) {
+        out[w++] = (acc >> (have - 9)) & 255;
+        have -= 9;
       } else {
-        const off = br.read(13);
+        const off = (acc >> (have - 14)) & DICT_MASK;
         if (off === 0) break;
-        const len = br.read(4) + MIN_MATCH;
-        for (let i = 0; i < len && w < outSize; i++) {
-          const c = dict[(off + i) & DICT_MASK];
-          out[w++] = c;
-          dict[head] = c;
-          head = (head + 1) & DICT_MASK;
-        }
+        const len = ((acc >> (have - 18)) & 15) + MIN_MATCH;
+        have -= 18;
+        // The dictionary is the last 8192 bytes written, and the first byte goes to place 1.
+        let back = (w + 1 - off) & DICT_MASK;
+        if (back === 0) back = DICT_SIZE;
+        for (let i = 0; i < len && w < outSize; i++, w++) out[w] = w >= back ? out[w - back] : 0;
       }
     }
     return { data: out, written: w };
@@ -261,6 +268,64 @@
     return out;
   }
 
+  // ---------------------------------------------------------------- pbg4 ---
+  // TH07's archive: the same compression, but the list of files is compressed as well.
+  function parsePBG4(u8) {
+    if (u8.length < 16 || u8[0] !== 0x50 || u8[1] !== 0x42 || u8[2] !== 0x47 || u8[3] !== 0x34) return null; // not "PBG4"
+    const head = new DataView(u8.buffer, u8.byteOffset, 16);
+    const count = head.getUint32(4, true);
+    const dirOffset = head.getUint32(8, true);
+    const dirSize = head.getUint32(12, true);
+    if (dirOffset >= u8.length || count > 100000 || dirSize > 64 * 1048576) return null;
+    const dir = unlzss(u8, dirOffset, dirSize).data;
+    const dv = new DataView(dir.buffer);
+    const entries = [];
+    let p = 0;
+    for (let i = 0; i < count; i++) {
+      let name = '';
+      while (p < dir.length && dir[p]) name += String.fromCharCode(dir[p++]);
+      p++;
+      if (p + 12 > dir.length) return null;
+      entries.push({ index: i, name, offset: dv.getUint32(p, true), size: dv.getUint32(p + 4, true), extra: dv.getUint32(p + 8, true), zsize: 0 });
+      p += 12;
+    }
+    const sorted = entries.slice().sort((a, b) => a.offset - b.offset);
+    for (let i = 0; i < sorted.length; i++) {
+      const next = i + 1 < sorted.length ? sorted[i + 1].offset : dirOffset;
+      if (next > u8.length || next < sorted[i].offset) return null;
+      sorted[i].zsize = next - sorted[i].offset;
+    }
+    return { entries, dirOffset };
+  }
+
+  function buildPBG4(entries) {
+    const HEADER = 16;
+    const dir = new Uint8Array(entries.reduce((n, e) => n + e.name.length + 13, 4)); // 4 zero bytes end the list
+    const dv = new DataView(dir.buffer);
+    let p = 0;
+    let offset = HEADER;
+    for (const e of entries) {
+      for (let i = 0; i < e.name.length; i++) dir[p++] = e.name.charCodeAt(i) & 0xff;
+      p++;
+      dv.setUint32(p, offset, true);
+      dv.setUint32(p + 4, e.size, true);
+      dv.setUint32(p + 8, e.extra >>> 0, true);
+      p += 12;
+      offset += e.z.length;
+    }
+    const z = lzss(dir);
+    const out = new Uint8Array(offset + z.length);
+    const head = new DataView(out.buffer);
+    out.set([0x50, 0x42, 0x47, 0x34]);
+    head.setUint32(4, entries.length, true);
+    head.setUint32(8, offset, true);
+    head.setUint32(12, dir.length, true);
+    let at = HEADER;
+    for (const e of entries) { out.set(e.z, at); at += e.z.length; }
+    out.set(z, at);
+    return out;
+  }
+
   let crcTable = null;
   function crc32(u8) {
     if (!crcTable) {
@@ -292,6 +357,7 @@
     'é': 'e', 'è': 'e', 'ê': 'e', 'á': 'a', 'à': 'a',
     'ó': 'o', 'ö': 'o', 'ü': 'u', 'í': 'i', 'ñ': 'n',
     'É': 'E', 'ß': 'ss', 'ç': 'c', 'â': 'a', 'ô': 'o',
+    'ï': 'i', '←': '<-', '→': '->',
   };
 
   function layoutMatch(s, i) {
@@ -342,6 +408,7 @@
       if (code >= 0x20 && code < 0x7f) out += ch;
       else if (code === 0x09) out += ' ';
       else if (PUNCT[ch] !== undefined) out += PUNCT[ch];
+      else if (code >= 0xff01 && code <= 0xff5e) out += String.fromCharCode(code - 0xfee0); // full-width letters
       else {
         out += '?';
         if (stats) stats.replacedChars++;
@@ -368,21 +435,25 @@
     21, 14, 15, 14, 15, 13, 13, 15, 16, 7, 12, 15, 12, 18, 16, 17, 14, 17, 14, 14, 14, 16, 13, 19, 13, 12, 14, 8, 9, 8, 13, 13,
     14, 13, 14, 12, 14, 13, 8, 13, 14, 7, 7, 13, 7, 20, 14, 14, 14, 14, 9, 11, 9, 14, 12, 18, 11, 12, 11, 8, 7, 8, 13,
   ];
-  const linePixels = (text) => {
+  const linePixels = (text, fontHeight = 30) => {
     let sum = 0;
     for (let i = 0; i < text.length; i++) sum += CHAR_PIXELS[text.charCodeAt(i) - 32] || 13;
-    return sum;
+    return fontHeight === 30 ? sum : Math.ceil((sum * fontHeight) / 30);
   };
-  function fitLines(lines, stats) {
+  // The games print every line into a buffer of 64 bytes, so a longer one would break the game.
+  const LINE_BYTES = 63;
+  const TH06_TEXT = { pixels: LINE_PIXELS, fontHeight: 30, screen: 8 };
+  function fitLines(lines, stats, text = TH06_TEXT) {
+    const tooWide = (t) => linePixels(t, text.fontHeight) > text.pixels || t.length > LINE_BYTES;
     if (!Array.isArray(lines) || lines.length > 2 || lines.some((l) => typeof l !== 'string' || l[0] === '|')) return lines;
     const texts = lines.map((l) => toGameText(l, newStats()));
-    if (texts.every((t) => linePixels(t) <= LINE_PIXELS)) return lines;
+    if (!texts.some(tooWide)) return lines;
     const words = texts.join(' ').split(' ').filter(Boolean);
     let best = null;
     for (let cut = 1; cut < words.length; cut++) {
       const pair = [words.slice(0, cut).join(' '), words.slice(cut).join(' ')];
+      if (pair.some(tooWide)) continue;
       const widest = Math.max(linePixels(pair[0]), linePixels(pair[1]));
-      if (widest > LINE_PIXELS) continue;
       const sentence = /[.?!]["')]*$/.test(pair[0]) ? 0 : 1; // a break after a sentence reads best, else equal halves
       if (!best || sentence < best.sentence || (sentence === best.sentence && widest < best.widest)) best = { pair, widest, sentence };
     }
@@ -396,7 +467,7 @@
   // Header: u32 entry_count, then entry_count u32 offsets, then the commands.
   const MSG_OPS = { 3: { type: null }, 8: { type: 'h1' } }; // both are "hard lines"
 
-  function patchMsg(msg, patch, stats) {
+  function patchMsg(msg, patch, stats, text) {
     const size = msg.length;
     const dv = new DataView(msg.buffer, msg.byteOffset, msg.byteLength);
     const entryCount = dv.getUint32(0, true);
@@ -424,9 +495,9 @@
         const p2 = line.indexOf(',', 1);
         if (p2 < 0 || line.indexOf(',', p2 + 1) < 0) return null;
       }
-      let text = toGameText(line, stats);
-      if (text.length > 0xff - 1 - 4) text = text.slice(0, 0xff - 1 - 4);
-      return text;
+      let out = toGameText(line, stats);
+      if (out.length > LINE_BYTES) { out = out.slice(0, LINE_BYTES); stats.linesCut++; }
+      return out.replace(/%/g, '%%'); // the games use the line as a printf format
     }
 
     function writeLine(cmd, text) {
@@ -464,7 +535,7 @@
         let v = st.diffEntry[key];
         if (v !== undefined) used.add(st.entry + '/' + key);
         if (isObj(v)) v = v.lines;
-        st.diffLines = op.type ? v : fitLines(v, stats); // titles (h1) are short
+        st.diffLines = op.type ? v : fitLines(v, stats, text); // titles (h1) are short
       }
       if (Array.isArray(st.diffLines)) {
         const text = diffLineCur();
@@ -575,13 +646,47 @@
     return res;
   }
 
+  // Bytes of the longest dialogue line the game itself has. Its Japanese letters are twice as wide as they are
+  // long in bytes, so this says how much of a line is certain to be seen.
+  function longestLine(msg) {
+    const dv = new DataView(msg.buffer, msg.byteOffset, msg.byteLength);
+    const count = dv.getUint32(0, true);
+    let longest = 0;
+    for (let pos = 4 + count * 4; pos + 4 <= msg.length; pos += 4 + msg[pos + 3]) {
+      if (msg[pos + 2] !== 3) continue;
+      let n = 0;
+      while (n < msg[pos + 3] - 4 && msg[pos + 8 + n]) n++;
+      longest = Math.max(longest, n);
+    }
+    return longest;
+  }
+
   // ------------------------------------------------------ ending (*.end) ---
+  // The games draw an ending line as two pieces of 32 letters, the second at a fixed place. Japanese letters all have
+  // the same width, English ones do not, so there is a gap between the pieces. Spaces put that gap between two words,
+  // and a line of more than 64 letters goes on in the next line. The words and their order stay as they are.
+  const END_PIECE = 32;
+  function endingLines(text) {
+    const out = [];
+    let line = null;
+    for (const word of text.replace(/\s+$/, '').split(' ')) {
+      let next = line === null ? word : `${line} ${word}`;
+      if (line && line.length < END_PIECE && next.length > END_PIECE) next = line.padEnd(END_PIECE) + word;
+      if (line && next.length > END_PIECE * 2) { out.push(line); next = word; }
+      line = next;
+    }
+    out.push(line);
+    return out.map((l) => (l.length % 2 ? `${l} ` : l)); // read in pairs, so an odd line would swallow its end mark
+  }
+
   // Text file, each line is "text\0\n". Lines starting with '@' are script
   // commands. Patch keys are line numbers.
-  function patchEnd(file, patch, stats) {
+  // `screen` is how many lines the game has room for before the next "@r" (wait, then clear the text). One more line
+  // would be written over other memory, so where the English text needs more, an "@r" of the game is repeated.
+  function patchEnd(file, patch, stats, text) {
     const size = file.length;
     const isAt = (p) => file[p] === 0x40 && (p === 0 || (file[p - 1] & 0x80) === 0);
-    const out = [];
+    const out = []; // { lines: [bytes, ...] } a box of text, or { command: bytes }
     const used = new Set();
     let lc = 0;
     let p = 0;
@@ -593,21 +698,22 @@
         if (!Array.isArray(lines)) {
           while (p < size && !isAt(p)) {
             const len = strlen(p);
-            for (let i = 0; i <= len; i++) out.push(i < len ? file[p + i] : 0);
-            out.push(0x0a);
+            out.push({ lines: [file.slice(p, p + len)] });
             p += len + 2;
             lc++;
           }
           continue;
         }
         used.add(String(lc));
+        const box = [];
         for (const l of lines) {
           if (typeof l !== 'string') continue;
-          const body = asciiBytes(toGameText(l, stats));
-          for (let i = 0; i < body.length; i++) out.push(body[i]);
-          out.push(0, 0x0a);
+          const pieces = endingLines(toGameText(l, stats));
+          stats.linesAdded += pieces.length - 1;
+          for (const piece of pieces) box.push(asciiBytes(piece.replace(/%/g, '%%')));
           stats.linesReplaced++;
         }
+        out.push({ lines: box });
         // Skip the original text up to the next '@' that is not a 2nd byte.
         let q = p;
         for (;;) {
@@ -621,7 +727,7 @@
         let q = p;
         while (q < size && file[q] !== 0x0a) q++;
         if (q < size) q++;
-        for (let i = p; i < q; i++) out.push(file[i]);
+        out.push({ command: file.slice(p, q) });
         p = q;
         lc++;
       }
@@ -631,7 +737,42 @@
       stats.keysTotal++;
       if (!used.has(k)) stats.keysUnused.push(k);
     }
-    return Uint8Array.from(out);
+    const clears = (item) => Boolean(item.command) && item.command[1] === 0x72; // 'r'
+    const screen = (text && text.screen) || 8;
+    const parts = [];
+    let count = 0;
+    out.forEach((item, at) => {
+      if (item.command) {
+        parts.push(item.command);
+        if (clears(item)) count = 0;
+        return;
+      }
+      const again = out.slice(at).find(clears) || out.find(clears);
+      const breakHere = () => { if (again) { parts.push(again.command); stats.screensAdded++; count = 0; } };
+      if (count && count + item.lines.length > screen) breakHere();
+      for (const line of item.lines) {
+        if (count >= screen) breakHere();
+        parts.push(line, new Uint8Array([0, 0x0a]));
+        count++;
+      }
+    });
+    const res = new Uint8Array(parts.reduce((n, part) => n + part.length, 0));
+    let w = 0;
+    for (const part of parts) { res.set(part, w); w += part.length; }
+    return res;
+  }
+
+  // The most lines an ending of the game itself has on one screen.
+  function endScreen(file) {
+    let most = 0;
+    let count = 0;
+    for (let p = 0; p < file.length;) {
+      const command = file[p] === 0x40;
+      if (command) { if (file[p + 1] === 0x72) count = 0; } else most = Math.max(most, ++count);
+      while (p < file.length && file[p] !== 0x0a) p++;
+      p++;
+    }
+    return most;
   }
 
   // ------------------------------------------------------------- driver ----
@@ -948,10 +1089,135 @@
     return out;
   }
 
+  // -------------------------------------------------------- anm (th07) ---
+  // In TH07 the pictures are inside the sprite files: an .anm is a chain of entries, and each entry has a header with
+  // the name of its picture, a list of sprites (rectangles) and the picture itself ("THTX") in one of a few formats.
+  // As in thcrap, only the sprites are replaced, each one whole or blended over the original.
+  const THTX_BYTES = { 1: 4, 3: 2, 5: 2 }; // BGRA8888, RGB565, ARGB4444
+
+  function toThtx(img, format) {
+    const out = new Uint8Array(img.width * img.height * THTX_BYTES[format]);
+    for (let s = 0, d = 0; s < img.rgba.length; s += 4) {
+      const r = img.rgba[s], g = img.rgba[s + 1], b = img.rgba[s + 2], a = img.rgba[s + 3];
+      if (format === 1) { out[d++] = b; out[d++] = g; out[d++] = r; out[d++] = a; }
+      else if (format === 5) { out[d++] = (g & 0xf0) | (b >> 4); out[d++] = (a & 0xf0) | (r >> 4); }
+      else { const v = ((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3); out[d++] = v & 255; out[d++] = v >> 8; }
+    }
+    return out;
+  }
+
+  // 'empty', 'opaque' or 'mixed', judged row by row the way thcrap does it.
+  function alphaKind(buf, start, stride, w, h, format) {
+    if (format === 3) return 'opaque';
+    let kind = null;
+    for (let y = 0; y < h; y++) {
+      let sum = 0;
+      const row = start + y * stride;
+      for (let x = 0; x < w; x++) sum += format === 1 ? buf[row + x * 4 + 3] : buf[row + x * 2 + 1] >> 4;
+      if (sum === 0 && kind !== 'opaque') kind = 'empty';
+      else if (sum === (format === 1 ? 255 : 15) * w && kind !== 'empty') kind = 'opaque';
+      else return 'mixed';
+    }
+    return kind || 'mixed';
+  }
+
+  function blendRow(dst, d, src, s, w, format) {
+    for (let x = 0; x < w; x++) {
+      if (format === 1) {
+        const a = src[s + 3];
+        for (let c = 0; c < 3; c++) dst[d + c] = (dst[d + c] * (255 - a) + src[s + c] * a) >> 8;
+        dst[d + 3] = Math.min(255, dst[d + 3] + a);
+        d += 4; s += 4;
+      } else {
+        const a = src[s + 1] >> 4;
+        const mix = (o, n) => (o * (15 - a) + n * a) >> 4;
+        const r = mix(dst[d + 1] & 15, src[s + 1] & 15);
+        const g = mix(dst[d] >> 4, src[s] >> 4);
+        const b = mix(dst[d] & 15, src[s] & 15);
+        dst[d + 1] = (Math.min(15, (dst[d + 1] >> 4) + a) << 4) | r;
+        dst[d] = (g << 4) | b;
+        d += 2; s += 2;
+      }
+    }
+  }
+
+  // The part of a sprite that lies on the picture; a sprite that goes over the edge continues on the other side.
+  function spriteRects(x, y, w, h, width, height) {
+    if (!width || !height || !w || !h) return [];
+    x = Math.trunc(x) % width; y = Math.trunc(y) % height;
+    w = Math.min(Math.trunc(w), width); h = Math.min(Math.trunc(h), height);
+    const cols = x + w > width ? [[0, x + w - width], [x, width - x]] : [[x, w]];
+    const rows = y + h > height ? [[0, y + h - height], [y, height - y]] : [[y, h]];
+    return rows.flatMap(([ry, rh]) => cols.map(([rx, rw]) => [rx, ry, rw, rh]));
+  }
+
+  // Changes `anm` in place. pictureFor(name) -> { width, height, rgba } or null. Returns the names that were put in.
+  function patchAnm(anm, pictureFor) {
+    const dv = new DataView(anm.buffer, anm.byteOffset, anm.byteLength);
+    const used = [];
+    const nameAt = (p) => { let n = ''; while (p < anm.length && anm[p] && n.length < 260) n += String.fromCharCode(anm[p++]); return n; };
+    for (let base = 0, entries = 0; base + 64 <= anm.length; entries++) {
+      if (entries > 10000) throw new Error('anm: endless chain');
+      const u = (i) => dv.getUint32(base + i * 4, true);
+      const sprites = u(0);
+      const nameOffset = u(7);
+      const thtx = u(12) ? base + u(12) : 0;
+      const next = u(14);
+      const name = nameOffset ? nameAt(base + nameOffset).toLowerCase().replace(/\\/g, '/') : '';
+      const picture = thtx && name[0] !== '@' ? pictureFor(name) : null;
+      if (picture) {
+        if (dv.getUint32(thtx, true) !== 0x58544854) throw new Error('anm: no THTX at ' + name);
+        const format = dv.getUint16(thtx + 6, true);
+        const width = dv.getUint16(thtx + 8, true);
+        const height = dv.getUint16(thtx + 10, true);
+        const bpp = THTX_BYTES[format];
+        const data = thtx + 16;
+        if (!bpp) throw new Error('anm: picture format ' + format + ' in ' + name + ' is not known');
+        if (data + width * height * bpp > anm.length || sprites > 100000) throw new Error('anm: ' + name + ' does not fit its file');
+        const src = toThtx(picture, format);
+        const rects = [];
+        if (sprites <= 1) rects.push([0, 0, width, height]);
+        else {
+          for (let i = 0; i < sprites; i++) {
+            const at = base + dv.getUint32(base + 64 + i * 4, true) + 4;
+            rects.push(...spriteRects(dv.getFloat32(at, true), dv.getFloat32(at + 4, true), dv.getFloat32(at + 8, true), dv.getFloat32(at + 12, true), width, height));
+          }
+        }
+        for (const [x, y, rw, rh] of rects) {
+          if (x >= picture.width || y >= picture.height) continue;
+          const w = Math.min(rw, picture.width - x);
+          const h = Math.min(rh, picture.height - y);
+          const from = (y * picture.width + x) * bpp;
+          const to = data + (y * width + x) * bpp;
+          if (alphaKind(src, from, picture.width * bpp, w, h, format) === 'empty') continue;
+          const blend = format !== 3 && alphaKind(anm, to, width * bpp, w, h, format) === 'opaque';
+          for (let r = 0; r < h; r++) {
+            const s = from + r * picture.width * bpp;
+            const d = to + r * width * bpp;
+            if (blend) blendRow(anm, d, src, s, w, format);
+            else anm.set(src.subarray(s, s + w * bpp), d);
+          }
+        }
+        used.push(name);
+      }
+      if (!next) break;
+      base += next;
+    }
+    return used;
+  }
+
+  // Widths of the first sprites of the game's text surface (text.anm).
+  function textSprites(anm) {
+    const dv = new DataView(anm.buffer, anm.byteOffset, anm.byteLength);
+    const widths = [];
+    for (let i = 0; i < Math.min(dv.getUint32(0, true), 64); i++) widths.push(dv.getFloat32(dv.getUint32(64 + i * 4, true) + 12, true));
+    return widths;
+  }
+
   function newStats() {
     return {
       entriesSeen: 0, entriesPatched: 0, linesReplaced: 0, linesAdded: 0,
-      linesDropped: 0, linesFitted: 0, linesTooWide: 0, replacedChars: 0, keysTotal: 0, keysUnused: [],
+      linesDropped: 0, linesFitted: 0, linesTooWide: 0, linesCut: 0, screensAdded: 0, replacedChars: 0, keysTotal: 0, keysUnused: [],
     };
   }
 
@@ -966,11 +1232,34 @@
     return null;
   }
 
+  // How wide a TH07 dialogue line may be, in the pixels of the font it is drawn with. The longest line of the game
+  // itself is certain to be seen whole; its text surface may have a little more room.
+  function textRoom(u8, entries, say) {
+    const fontHeight = 28;
+    let bytes = 0;
+    let widths = [];
+    let screen = 0;
+    for (const e of entries) {
+      const key = baseName(e.name);
+      try {
+        if (/^msg\d*\.dat$/.test(key)) bytes = Math.max(bytes, longestLine(entryData(u8, e)));
+        else if (/\.end$/.test(key)) screen = Math.max(screen, endScreen(entryData(u8, e)));
+        else if (key === 'text.anm') widths = textSprites(entryData(u8, e));
+      } catch (err) { /* only a measurement */ }
+    }
+    const seen = (bytes * fontHeight) / 2;
+    const surface = widths.length > 1 ? Math.min(widths[0], widths[1]) * 2 : 0;
+    const pixels = surface >= seen && surface <= seen * 1.25 ? surface : seen || LINE_PIXELS;
+    say('dialogue line: ' + pixels + ' pixels (longest line of the game ' + bytes + ' bytes = ' + seen + '; text surface ' + widths.slice(0, 8).join(', ') + '); ending screen: ' + screen + ' lines');
+    return { pixels, fontHeight, screen: screen || 8 };
+  }
+
   /*
    * datFiles: { 'archive name': Uint8Array }
    * patches:  { 'msg1.dat': <parsed jdiff object>, 'end00.end': {...}, ... }
    * images:   optional { 'front.png': Uint8Array, 'front.anm': Uint8Array, 'th06logo.jpg': ... }
-   *           PNGs are split into colour + alpha-mask PNGs like thcrap does; other files replace the original as they are.
+   *           TH06: PNGs are split into colour + alpha-mask PNGs like thcrap does; other files replace the original as they are.
+   *           TH07: names with their folder, as the .anm files have them ('data/title/title02.png').
    * Returns { files: { 'archive name': Uint8Array }, report: {...} }.
    * Only archives that actually changed are returned in `files`.
    */
@@ -983,6 +1272,7 @@
     const decoded = {};
     const report = { archives: [], patched: [], missing: [], notDat: [], images: [], imagesMissing: [], imagesFailed: [] };
     const seenPics = new Set();
+    const inAnm = Object.keys(pics).some((name) => name.includes('/'));
     const skippedPics = new Set();
     // A sprite layout (.anm) whose texture is named '@' describes a surface the game draws its own text into
     // (dialogue, music room comments). thcrap's patched layouts for those assume its in-game hooks (a wider
@@ -1022,11 +1312,15 @@
     const seen = new Set();
     for (const arcName of Object.keys(datFiles)) {
       const u8 = datFiles[arcName];
-      const pbg = parsePBG3(u8);
+      const four = u8.length > 3 && u8[3] === 0x34; // TH07
+      const parse = four ? parsePBG4 : parsePBG3;
+      const pbg = parse(u8);
       if (!pbg) {
         report.notDat.push(arcName);
         continue;
       }
+      const text = four ? textRoom(u8, pbg.entries, say) : TH06_TEXT;
+      const checksum = (z) => (four ? 0 : sumBytes(z));
       report.archives.push({ name: arcName, entries: pbg.entries.length });
       let changed = false;
       const newEntries = [];
@@ -1040,15 +1334,37 @@
           let raw;
           try {
             raw = entryData(u8, e);
-            const res = fn(raw, patch, stats);
+            const res = fn(raw, patch, stats, text);
             const z = lzss(res);
-            newEntries.push({ name: e.name, size: res.length, extra: sumBytes(z), z, touched: true, expectCrc: crc32(res) });
+            newEntries.push({ name: e.name, size: res.length, extra: checksum(z), z, touched: true, expectCrc: crc32(res) });
             changed = true;
             report.patched.push({ archive: arcName, file: e.name, before: raw.length, after: res.length, stats });
-            say('patched ' + arcName + ':' + e.name + ' ' + raw.length + ' -> ' + res.length + ' bytes, ' + stats.linesReplaced + ' lines replaced, ' + stats.linesAdded + ' added, ' + stats.linesDropped + ' dropped, ' + stats.linesFitted + ' boxes re-divided to fit' + (stats.linesTooWide ? ', ' + stats.linesTooWide + ' STILL TOO WIDE' : '') + ', unused keys ' + stats.keysUnused.length + '/' + stats.keysTotal);
+            say('patched ' + arcName + ':' + e.name + ' ' + raw.length + ' -> ' + res.length + ' bytes, ' + stats.linesReplaced + ' lines replaced, ' + stats.linesAdded + ' added, ' + stats.linesDropped + ' dropped, ' + stats.linesFitted + ' boxes re-divided to fit' + (stats.linesTooWide ? ', ' + stats.linesTooWide + ' STILL TOO WIDE' : '') + (stats.linesCut ? ', ' + stats.linesCut + ' CUT at 63 letters' : '') + (stats.screensAdded ? ', ' + stats.screensAdded + ' screens added' : '') + ', unused keys ' + stats.keysUnused.length + '/' + stats.keysTotal);
             continue;
           } catch (err) {
             say('FAILED ' + arcName + ':' + e.name + ': ' + (err && err.message));
+          }
+        }
+        if (four && inAnm && /\.anm$/.test(key)) {
+          try {
+            const anm = entryData(u8, e);
+            const names = patchAnm(anm, (name) => {
+              if (!Object.prototype.hasOwnProperty.call(pics, name)) return null;
+              decoded[name] ||= decodePng(pics[name]);
+              return decoded[name];
+            });
+            if (names.length) {
+              const z = lzss(anm, 12);
+              newEntries.push({ name: e.name, size: anm.length, extra: checksum(z), z, touched: true, expectCrc: crc32(anm) });
+              changed = true;
+              for (const name of names) seenPics.add(name);
+              report.images.push({ archive: arcName, file: e.name, kind: 'sprites', after: anm.length });
+              say('image ' + arcName + ':' + e.name + ' <- ' + Array.from(new Set(names)).join(', '));
+              continue;
+            }
+          } catch (err) {
+            report.imagesFailed.push(e.name);
+            say('IMAGE FAILED ' + arcName + ':' + e.name + ': ' + (err && err.message));
           }
         }
         const pic = imageFor(key);
@@ -1059,7 +1375,7 @@
           try {
             const res = buildImage(pic, e, u8);
             const z = lzss(res.bytes, 12);
-            newEntries.push({ name: e.name, size: res.bytes.length, extra: sumBytes(z), z, touched: true, expectCrc: crc32(res.bytes) });
+            newEntries.push({ name: e.name, size: res.bytes.length, extra: checksum(z), z, touched: true, expectCrc: crc32(res.bytes) });
             changed = true;
             seenPics.add(pic.source);
             report.images.push({ archive: arcName, file: e.name, kind: res.kind, after: res.bytes.length });
@@ -1073,11 +1389,11 @@
         newEntries.push({ name: e.name, size: e.size, extra: e.extra, z: entryRaw(u8, e) });
       }
       if (changed) {
-        const built = buildPBG3(newEntries);
+        const built = four ? buildPBG4(newEntries) : buildPBG3(newEntries);
         // Self-check: read the new archive back and compare every entry with what we meant to write.
         let good = false;
         try {
-          const back = parsePBG3(built);
+          const back = parse(built);
           good = !!back && back.entries.length === newEntries.length;
           for (let i = 0; good && i < newEntries.length; i++) {
             const e = back.entries[i];
@@ -1103,8 +1419,14 @@
     return { files, report };
   }
 
+  // The archives with a game's text and pictures.
+  const ARCHIVES = { th06: /\.dat$/i, th07: /(^|\/)th07\.dat$/i };
+  const archiveName = (game) => ARCHIVES[game] || /$^/;
+  const isArchive = (head) => head.length > 3 && head[0] === 0x50 && head[1] === 0x42 && head[2] === 0x47 && (head[3] === 0x33 || head[3] === 0x34);
+
   const api = {
-    parsePBG3, entryData, entryRaw, buildPBG3, lzss, unlzss, patchMsg, patchEnd,
+    archiveName, isArchive,
+    parsePBG3, parsePBG4, entryData, entryRaw, buildPBG3, buildPBG4, patchAnm, endingLines, fitLines, longestLine, lzss, unlzss, patchMsg, patchEnd,
     applyEnglish, toGameText, stripLayout, newStats, inflateRaw, decodePng, encodeRgbPng, pngSize,
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;

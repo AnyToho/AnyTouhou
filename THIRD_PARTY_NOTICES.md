@@ -75,80 +75,34 @@ relicensed under the GPL.
 
 ## thcrap
 - The thcrap program and its code, https://github.com/thpatch/thcrap: Unlicense (public domain).
-  `thcrap-bake.js` and `thcrap-repos.js` here are AnyToho's own code, which read thcrap's patch format.
+  `thcrap-bake.js`, `thcrap-repos.js` and `thcrap-stream.js` here are AnyToho's own code, which read thcrap's patch format.
 
 ## Fingerprints of the game programs (`game-versions.js`, only loaded with `?games=many`)
 - SHA-256 fingerprints, version numbers and short descriptions of known game programs, collected by the Touhou Patch
   Center community in `base_tsa/versions.js` of https://github.com/thpatch/thcrap-tsa (commit 1a4e2411). That
   repository names no license. The list holds facts about files and no part of any game.
 
-## Translation data and patch files (`thcrap/repos/`, `patches/`)
+## English patch (Touhou Patch Center), not part of this repository
 
-These files are **not** AnyTouhou's own work and are **not** under the GPL. They do not all have the same
-status, so they are listed by kind. "Status" is what could be confirmed on 2026-12-17; it is not a grant of
-permission. A notice here does not give anyone the right to redistribute material whose license is unclear.
+Since 2026-12-30 this repository holds no translation data. The player's own browser fetches the English patch for
+Touhou 6 and 7 (texts, pictures and layout files) directly from the servers named in the patches' own `patch.js`
+files (`srv.thpatch.net`, `mirrors.thpatch.net`, `thcrap.nmlgc.net`), as thcrap does on a PC, keeps it in that
+browser, and puts it into the copy of the game inside the emulator. The player's own files are not changed.
 
-Origin of everything in this section: the Touhou Patch Center, https://www.thpatch.net/ (the thcrap
-server https://srv.thpatch.net/lang_en/, which publishes the English patch for TH06), and the patch
-repositories of nmlgc named in each `patch.js` (https://mirrors.thpatch.net/nmlgc/). The authors of each
-translated line are shown in the page histories on thpatch.net (for example https://www.thpatch.net/wiki/Th06/).
+- **All credit for the translation goes to the Touhou Patch Center community**, https://www.thpatch.net/. The authors
+  of each line are shown in the page histories there (for example https://www.thpatch.net/wiki/Th06/).
+- The files are not AnyTouhou's work and not under the GPL, and AnyTouhou claims no license for them. **License
+  status: not verified yet**, in particular for the story scripts, the pictures (which contain artwork by ZUN / Team
+  Shanghai Alice) and nmlgc's `.anm` files. The servers allow web pages to read the files; that is a technical
+  setting, not a license.
+- AnyTouhou does not change the words or their order. Where a line does not fit the game's text box or ending screen,
+  only the line break is put in another place.
+- `thcrap-stream.js`, `thcrap-repos.js` and `thcrap-bake.js`, which do this, are AnyToho's own code under this
+  project's license.
+- Older commits of this repository still contain copies of the Touhou 6 patch: the pictures up to `c7bb570`, the texts
+  and configuration files up to `d7d55c0`. Whether to rewrite that history is the owner's decision.
 
-### 1. English text (translations by the Touhou Patch Center community)
-
-| Files | What they are | Status |
-|---|---|---|
-| `thcrap/repos/thpatch/lang_en/th06/spells.js`, `stages.js`, `musiccmt.js` | Spell card, stage and music comment names in English | thpatch.net says its translation pages are CC BY-SA 4.0 (https://creativecommons.org/licenses/by-sa/4.0/). The site footer, read on 2026-12-27, says "Content is available under Creative Commons Attribution-ShareAlike 4.0 International unless otherwise noted". **Not checked page by page** for such notes. |
-| `thcrap/repos/thpatch/lang_en/th06/msg*.dat.jdiff` (dialogue), `end*.end.jdiff` (ending text), `patches/th06-en.json` (our JSON conversion of the same dialogue and ending text) | English story and ending scripts | **Uncertain.** The thpatch.net TH06 page is understood to say that no license is given for its scripts, so CC BY-SA 4.0 cannot simply be assumed for them. Ending text also falls under ZUN's rule below. To be confirmed with the Touhou Patch Center before release. |
-
-Changes by AnyToho: none to the words or their order. Since 2026-12-28, 17 TH06 dialogue boxes have their line
-break in another place so that no line is cut off; `thcrap-bake.js` does this when the game is loaded, the data files
-are unchanged. `patches/th06-en.json` is a format conversion. If these texts are
-confirmed as CC BY-SA 4.0, they stay under CC BY-SA 4.0 (attribution, same license) even inside this repository.
-
-### 2. Pictures (25 PNG files and `th06logo.jpg` in `thcrap/repos/thpatch/lang_en/th06/`): REMOVED from this release
-
-These are **edited copies of the game's own graphics** (title, menu, result and in-game screens, boss name
-cards and the logo picture) with English lettering added. The underlying artwork, including the Japanese
-lettering and logos that remain visible in them, is by ZUN / Team Shanghai Alice and is not licensed under
-Creative Commons or any other open license. thpatch.net is understood to treat the pictures as implicitly
-CC BY-SA, which at most covers the English lettering added by the community, not ZUN's art.
-**Status: cannot be redistributed on the strength of CC BY-SA.** ZUN's guidelines for fan creators
-(https://touhou-project.news/guidelines_en/) say fan content must never include anything extracted from the
-official games. These files are therefore **not part of this release**. They are still in this repository's
-older commits (up to `c7bb570`); whether to rewrite that history is the owner's decision.
-
-### 3. Patch configuration and TH06 layout data from nmlgc (`thcrap/repos/nmlgc/`)
-
-| Folder | What it holds here | Status |
-|---|---|---|
-| `base_tsa/` | `patch.js`, `files.js`, `th06/stringlocs.v1.02h.js` (small configuration files). The 10 `.anm` files for TH06 (binary sprite layout data in the game's own file format, modified game data) are **REMOVED from this release**. | **No license found** for any of it. Not covered by thcrap's Unlicense, which does not mention these patches. |
-| `script_latin/`, `base_tasofro/`, `western_name_order/` | `patch.js` and `files.js` only | **No license found.** Small configuration files; no font or game data included. |
-| `thcrap/repos/thpatch/lang_en/patch.js`, `files.js`, `th06.js` | configuration of the English patch | **No license found** (part of the thpatch.net patch). |
-
-thcrap itself (https://github.com/thpatch/thcrap) is released into the public domain under the Unlicense; its
-README gives that for thcrap and its modules, and says nothing about these patch repositories.
-
-### 4. Loaded from the Touhou Patch Center's servers (`?patch=stream`, a test switch since 2026-12-28)
-
-With this switch the player's own browser fetches the English patch for Touhou 6 (texts, pictures and layout files)
-directly from the servers named in the patches' own `patch.js` files (`srv.thpatch.net`, `mirrors.thpatch.net`,
-`thcrap.nmlgc.net`), as thcrap does on a PC, and keeps it in that browser. Those files are **not part of this
-repository** and AnyTouhou does not claim any license for them. **License status: not verified yet**, in particular
-for the pictures (which contain ZUN's artwork) and nmlgc's `.anm` files. The servers allow web pages to read the files;
-that is a technical setting, not a license. All credit for the translation goes to the Touhou Patch Center community,
-https://www.thpatch.net/. `thcrap-stream.js`, `thcrap-repos.js` and `thcrap-bake.js`, which fetch the data and
-put it into the player's copy of the game, are AnyToho's own code under this project's license.
-
-### Release status
-
-This release is the "permission-free" build: it does **not** contain the edited game pictures, `th06logo.jpg`
-or the base_tsa `.anm` files. The English text still applies; the TH06 menu and screen pictures stay in
-Japanese. These files can be restored only after written permission from their owners (nmlgc, the Touhou
-Patch Center, and ZUN for the game graphics); one permission does not cover the other groups. The remaining
-configuration files in `thcrap/repos/` have no license found either, and the dialogue and ending scripts
-(section 1) are still waiting for confirmation.
-
-The data is applied in the browser to the player's own copy of the game. No game files are included in this release.
+No game files are included in this release.
 
 ## Site background picture (`bg.jpg`)
 

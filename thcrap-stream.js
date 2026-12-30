@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Copyright (c) 2026 ToFo (GitHub: AnyToho)
-// ?patch=stream: gets the English patch from the Touhou Patch Center's own servers instead of from this site, the way
+// Gets the English patch from the Touhou Patch Center's own servers, the way
 // thcrap does on a PC: files.js lists every file with its CRC-32, and a file is asked for with that CRC in its address,
-// so the server's CDN gives the right version. This site then holds none of those files itself.
+// so the server's CDN gives the right version. This site holds none of those files itself.
 //
 // Files are kept in this browser, so only changed ones are downloaded again. When the servers cannot be reached, the
-// kept files are used; a text that is not kept comes from the older copy on this site.
+// kept files are used; without them the game starts in Japanese and the page says so.
 // thcrap-repos.js decides which files are needed, thcrap-bake.js puts them into the game.
 (function (root, factory) {
   const api = factory();
@@ -20,7 +20,7 @@
     nmlgc: ['https://mirrors.thpatch.net/nmlgc/', 'https://thcrap.nmlgc.net/repos/nmlgc/'],
   };
   const TIMEOUT_MS = 10000;
-  const MAX_BYTES = 16 * 1048576; // the biggest Touhou 6 file is far below 1 MB
+  const MAX_BYTES = 16 * 1048576; // the biggest file is far below that
 
   // The kept files: one record per game, { files: { address: { crc, bytes } } }.
   function browserStore() {
@@ -39,14 +39,13 @@
     return { get: (key) => run('readonly', (s) => s.get(key)), put: (key, value) => run('readwrite', (s) => s.put(value, key)) };
   }
 
-  // create({ game, crc32, fetchLocal, log }) -> { fetchBytes(address, crc), finish() }
-  //   fetchLocal(address) -> the same file from this site, or null
-  async function create({ game, crc32, fetchLocal, log = () => {}, store = browserStore(), fetcher = (...a) => fetch(...a), timeoutMs = TIMEOUT_MS }) {
+  // create({ game, crc32, log }) -> { fetchBytes(address, crc), finish() }
+  async function create({ game, crc32, log = () => {}, store = browserStore(), fetcher = (...a) => fetch(...a), timeoutMs = TIMEOUT_MS }) {
     let kept = {};
     try { kept = (await store.get(game))?.files || {}; } catch (error) { log(`Kept patch files could not be read (${error?.message || error}).`); }
     const used = {};
     const dead = new Set(); // servers that did not answer in this start
-    const count = { downloaded: 0, bytes: 0, kept: 0, old: 0, site: 0, wrong: 0 };
+    const count = { downloaded: 0, bytes: 0, kept: 0, old: 0, wrong: 0 };
     let changed = false;
 
     async function download(url, listed) {
@@ -90,16 +89,13 @@
         return bytes;
       }
       if (own) { used[path] = own; count.old++; return own.bytes; }
-      if (listed && !/\.jdiff$/i.test(path)) return null; // this site has no pictures or layout files
-      const local = await fetchLocal(address);
-      if (local) count.site++;
-      return local;
+      return null;
     }
 
     // Keeps this start's files for the next one, and drops those the patch no longer has.
     async function finish() {
       const mb = (n) => (n / 1e6).toFixed(2);
-      log(`Patch Center files: ${count.downloaded} downloaded (${mb(count.bytes)} MB), ${count.kept} already here and current${count.old ? `, ${count.old} older ones used because the server did not give them` : ''}${count.site ? `, ${count.site} from this site's own copy` : ''}${count.wrong ? `, ${count.wrong} refused (wrong checksum)` : ''}.`);
+      log(`Patch Center files: ${count.downloaded} downloaded (${mb(count.bytes)} MB), ${count.kept} already here and current${count.old ? `, ${count.old} older ones used because the server did not give them` : ''}${count.wrong ? `, ${count.wrong} refused (wrong checksum)` : ''}.`);
       if (!changed && Object.keys(used).length === Object.keys(kept).length) return;
       if (dead.size) for (const [path, file] of Object.entries(kept)) used[path] ||= file; // do not forget anything while a server is away
       try { await store.put(game, { files: used }); } catch (error) { log(`Patch files could not be kept for the next start (${error?.message || error}).`); }
