@@ -95,7 +95,7 @@
   function explain(error) {
     if (error?.name === 'QuotaExceededError') {
       const better = new Error('The browser refused to store more data (storage quota reached). '
-        + 'Free up space, or use Clear Saved Game first, then try again.');
+        + 'Free up some space on this device, then try again.');
       better.name = error.name;
       return better;
     }

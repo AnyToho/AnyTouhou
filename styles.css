@@ -324,7 +324,6 @@ footer { margin-block: 16px; padding: 12px 16px; color: var(--muted); font-size:
 
 .saved { display: flex; gap: 8px; align-items: center; justify-content: space-between; margin-top: 12px; }
 .saved p { min-width: 0; overflow-wrap: anywhere; font-size: 13px; }
-.saved button { flex: 0 0 auto; font-size: 13px; }
 
 .log-tools { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
 

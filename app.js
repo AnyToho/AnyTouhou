@@ -163,7 +163,7 @@
     'front.anm', 'music01.anm', 'music02.anm', 'replay00.anm', 'result01.anm', 'text.anm',
     'title01.anm', 'title01s.anm', 'title04.anm', 'title04s.anm',
   ];
-  const BUILD_ID = '20261230c';
+  const BUILD_ID = '20261230d';
 
   // Fetches one file of the site as bytes; null when it is not there.
   async function fetchSiteBytes(url) {
@@ -244,7 +244,6 @@
   // library. The Wine drive is still an IDBFS database with this name.
   const GAME_DRIVE = '/d_drive-game';
   const WINE_ROOT = '/root-w11'; // new name: the Wine 6.0 prefix in '/root-game' must not be reused
-  const OLD_DATABASES = /^\/(d_drive|root)-(game|other|th\d\d)$/; // made by earlier versions
   const OLD_RECORD_KEY = 'saved-game';
   const GAME_DIR = 'game';
   const MAIN_EXE = /^(th\d{2,3}e?|東方紅魔郷)\.exe$/i;
@@ -283,7 +282,6 @@
   let savedGame;          // { name, legacy? }; null = none, undefined = unknown
   let playViews = [];     // ?games=many: which program each game in the install is played with
   let savedGames = [];    // ?games=many: [{ library, id, title, name, manifest }]
-  let leftovers = false;  // data from earlier versions that Clear Saved Game removes
   let manifest = null;    // the install loaded into the emulator
   let saveSync = null;
   let saveTimer = null;
@@ -1746,7 +1744,7 @@
     for (const el of $('setup').elements) el.disabled = false;
     $('stop').disabled = true;
     $('base-reload').disabled = baseLoading;
-    showSaved(); // sets the Clear Saved Game button
+    showSaved();
   }
 
   // ---------- Settings (storage can be unavailable, so never depend on it) ----------
@@ -1780,7 +1778,7 @@
       text = `Saved game: ${savedGame.name}`
         + (savedGame.legacy ? ' (older format; Launch converts it)' : '');
     } else if (savedGame === null) {
-      text = leftovers ? 'No saved game. Data from an earlier version is still stored.' : 'No saved game.';
+      text = 'No saved game.';
     }
     $('saved-name').textContent = text;
     if (MANY_GAMES) {
@@ -1796,7 +1794,6 @@
         `${saved.label || saved.title}${saved.savesOnly ? ' (saves only)' : ''}`, saved.library.name)));
       $('saved-game').value = library.name;
     }
-    $('clear-save').disabled = started || (savedGame === null && !leftovers);
   }
 
   function choose(next) {
@@ -2183,7 +2180,7 @@
           moveTo = libraryNamed(name);
         }
       }
-      // Games from about Touhou 12.5 on keep their scores in the Wine drive (see forgetAppData), so those stay on the
+      // Games from about Touhou 12.5 on keep their scores in the Wine drive (AppData\Roaming\ShanghaiAlice\<game>), so those stay on the
       // list even when their own folder has no saves; games this site does not know do too.
       const dropEmpty = saved.id.split('+').every((id) => /^th(0\d+|1[0-2])$/.test(id));
       const kept = await Dock.installer.freeGame({ library: saved.library, manifest: saved.manifest, moveTo, dropEmpty, onMessage: (text) => log(text, 'storage') });
@@ -2331,15 +2328,6 @@
       : 'Unfinished files are discarded; check the saved game name.');
   }
 
-  async function findLeftovers() {
-    if (!indexedDB.databases) return false;
-    try {
-      return (await indexedDB.databases()).some((db) => OLD_DATABASES.test(db.name));
-    } catch {
-      return false;
-    }
-  }
-
   // chosen: name of the library picked in the list, otherwise the game played last.
   async function loadSavedRecord(chosen = null) {
     try {
@@ -2360,7 +2348,6 @@
         const old = await Dock.storage.hasLegacySave();
         savedGame = old ? { name: old, legacy: true } : null;
       }
-      leftovers = !savedGame && await findLeftovers();
     } catch (error) {
       savedGame = undefined;
       log(`Could not read the saved game: ${error.message}`, 'storage');
@@ -2515,82 +2502,6 @@
       legacy?.close();
       installAbort = null;
       $('install-cancel').disabled = true;
-    }
-  }
-
-  // Games from about Touhou 12.5 on keep their scores in the Wine drive, in AppData\Roaming\ShanghaiAlice\<game>.
-  // That drive is shared, so clearing one game removes only its folder there.
-  async function forgetAppData(id) {
-    if (!/^th\d/.test(id) || (await findSavedGames()).some((saved) => saved.id === id)) return;
-    const folders = new RegExp(`/ShanghaiAlice/(${id.replaceAll('+', '|')})(/|$)`, 'i');
-    let missing = false;
-    const db = await new Promise((resolve, reject) => {
-      const request = indexedDB.open(WINE_ROOT);
-      request.onupgradeneeded = () => { missing = true; request.transaction.abort(); };
-      request.onsuccess = () => resolve(request.result);
-      request.onerror = () => (missing ? resolve(null) : reject(request.error));
-    });
-    if (!db) return;
-    try {
-      if (!db.objectStoreNames.contains('FILE_DATA')) return;
-      await new Promise((resolve, reject) => {
-        const tx = db.transaction('FILE_DATA', 'readwrite');
-        const store = tx.objectStore('FILE_DATA');
-        store.getAllKeys().onsuccess = (event) => {
-          const keys = event.target.result.filter((key) => folders.test(key));
-          for (const key of keys) store.delete(key);
-          if (keys.length) log(`Removed ${keys.length} saved file(s) and folder(s) of ${id} from the Wine drive.`, 'storage');
-        };
-        tx.oncomplete = resolve;
-        tx.onabort = () => reject(tx.error);
-      });
-    } finally { db.close(); }
-  }
-
-  // Only available before Launch, while the engine does not have the drives open.
-  async function clearSavedGame() {
-    if (started) return;
-    const ok = window.confirm(`Delete the saved game${savedGame ? ` "${savedGame.name}"` : ''}, `
-      + (savedGames.length > 1
-        ? 'including its scores and replays? Your other games are kept.'
-        : 'including its scores, replays, Wine settings and any data left by earlier versions?'));
-    if (!ok) return;
-    $('clear-save').disabled = true;
-    $('launch').disabled = true;
-    try {
-      await startup;
-      if (!(await acquireLockOrTakeOver('using the game'))) throw new Error('Another tab is using the game. Close it first.');
-      const cleared = savedGames.find((saved) => saved.library === library)?.id || '';
-      await library.destroy();
-      if (MANY_GAMES && (await findSavedGames()).length) { // the Wine drive is shared, so it stays while other games use it
-        await forgetAppData(cleared);
-        await loadSavedRecord();
-        setStatus('That game was cleared. Your other games were kept.');
-        return;
-      }
-      const names = new Set([GAME_DRIVE, WINE_ROOT]);
-      for (const db of (await indexedDB.databases?.()) || []) {
-        if (OLD_DATABASES.test(db.name)) names.add(db.name);
-      }
-      for (const name of names) {
-        log(`Deleting IndexedDB ${name}`, 'storage');
-        await Dock.storage.deleteDatabase(name);
-      }
-      await cacheRequest('readwrite', (store) => store.delete(OLD_RECORD_KEY)).catch(() => {});
-      journal.clear();
-      savedGame = null;
-      savedGames = [];
-      leftovers = false;
-      $('zip').value = '';
-      choose(null);
-      setStatus('Saved game cleared. The base Wine image and button layout were kept.');
-    } catch (error) {
-      setStatus(`Could not clear the saved game: ${error.message}`, true);
-      await loadSavedRecord();
-    } finally {
-      dropLock();
-      showSaved();
-      $('launch').disabled = false;
     }
   }
 
@@ -4152,7 +4063,6 @@
   function init() {
     setupLogButtons();
     $('zip').value = '';
-    $('clear-save').addEventListener('click', clearSavedGame);
     $('saved-game').addEventListener('change', async () => {
       if (started) return;
       const name = $('saved-game').value;

@@ -9,7 +9,7 @@
   <script src="coi-serviceworker.js"></script>
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>AnyTouhou</title>
-  <link rel="stylesheet" href="styles.css?v=20261230a">
+  <link rel="stylesheet" href="styles.css?v=20261230d">
   <!-- Order matters. app.js injects boxedwine.js when you press Launch. -->
   <script src="anytouhou-perfprobe.js?v=2"></script>
   <script>if (/[?&]track=/.test(location.search)) document.write('<script src="anytouhou-tracker.js?v=20261228i"><\/script>');</script>
@@ -22,9 +22,9 @@
   <script>if (/[?&]games=many(&|$)/.test(location.search)) document.write('<script src="game-versions.js?v=20261229e" defer><\/script>');</script>
   <script src="games.js?v=20261229e" defer></script>
   <script src="storage.js?v=20261230c" defer></script>
-  <script src="installer.js?v=20261230c" defer></script>
+  <script src="installer.js?v=20261230d" defer></script>
   <script src="anytouhou-midi.js?v=20261228i" defer></script>
-  <script src="app.js?v=20261230c" defer></script>
+  <script src="app.js?v=20261230d" defer></script>
 </head>
 <body>
   <header>
@@ -53,7 +53,6 @@
         </details>
         <div class="saved">
           <p id="saved-name" aria-live="polite">Checking for a saved game…</p>
-          <button id="clear-save" type="button" disabled>Clear Saved Game</button>
         </div>
         <p id="picked" class="hint" aria-live="polite"></p>
       </div>
