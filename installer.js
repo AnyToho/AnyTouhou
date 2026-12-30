@@ -187,6 +187,53 @@
     return { count, instead };
   }
 
+  // Removes a game's files from this device and keeps its saves (see ONE GAME in app.js). moveTo: put the saves in
+  // that empty library instead of leaving them where they are. dropEmpty: forget a game that has no saves at all.
+  // Resolves with 'saves', or 'nothing' if it was forgotten.
+  // Only call while holding the lock. The manifest stays, because it says which game the saves belong to.
+  async function freeGame({ library, manifest, moveTo = null, dropEmpty = false, onMessage = () => {} }) {
+    const stored = await library.changePaths(manifest.id);
+    const changed = new Set(stored);
+    // Not the program: Touhou 6 is run from a copy that ends up here too. carrySaves leaves programs out as well.
+    const programs = stored.filter((path) => PROGRAM_FILE.test(path));
+    const paths = stored.filter((path) => !PROGRAM_FILE.test(path));
+    const shipped = []; // saves that came in the zip and were not changed since are progress too
+    for (const [index, file] of manifest.files.entries()) {
+      if (changed.has(file.path) || !SAVE_FILE.test(file.path)) continue;
+      const parts = [];
+      for (let c = 0; c < file.chunks; c++) {
+        const stored = await library.getChunk(manifest.id, index, c);
+        if (stored) parts.push(stored);
+      }
+      const data = await new Blob(parts).arrayBuffer();
+      if (Dock.archive.crc32(new Uint8Array(data)) !== file.crc) { onMessage(`Storage had lost part of ${file.path}.`); continue; }
+      shipped.push([file.path, { data }]);
+    }
+    if (dropEmpty && !paths.length && !shipped.length) {
+      await library.remove(manifest.id);
+      return 'nothing';
+    }
+    if (!moveTo) {
+      await library.keepSavesOnly(manifest.id, shipped, programs);
+      return 'saves';
+    }
+    await moveTo.putInstall({ ...manifest, state: 'staging', savesOnly: true });
+    await moveTo.saveChanges(manifest.id, shipped);
+    for (const path of paths) await moveTo.saveChanges(manifest.id, [[path, await library.getChange(manifest.id, path)]]);
+    const copied = new Set(await moveTo.changePaths(manifest.id));
+    for (const path of [...paths, ...shipped.map(([path]) => path)]) {
+      const from = changed.has(path) ? await library.getChange(manifest.id, path) : shipped.find(([p]) => p === path)[1];
+      const to = copied.has(path) ? await moveTo.getChange(manifest.id, path) : null;
+      const same = to && Boolean(from.data) === Boolean(to.data) && Boolean(from.deleted) === Boolean(to.deleted)
+        && (!from.data || (from.data.byteLength === to.data.byteLength
+          && Dock.archive.crc32(new Uint8Array(from.data)) === Dock.archive.crc32(new Uint8Array(to.data))));
+      if (!same) throw new Error(`The saved file ${path} could not be copied.`);
+    }
+    await moveTo.commit({ ...manifest, savesOnly: true });
+    await library.remove(manifest.id);
+    return 'saves';
+  }
+
   // The bytes of one file of an installed game.
   async function readStored(library, manifest, file) {
     const index = manifest.files.findIndex((f) => f.path === file.path);
@@ -227,7 +274,7 @@
   //          confirm(question) -> boolean, trusted (migration of an existing save)
   //          chooseLibrary(files) -> { library, existing, repair }: where this game belongs, and the copy already
   //          installed there. The same copy is not installed again; another copy takes over its saves.
-  async function install({ library, archive: openArchive, name, signal, onProgress, onMessage = () => {}, confirm, trusted = false, chooseLibrary = null, findOriginal = false, filesOnDisk = null }) {
+  async function install({ library, archive: openArchive, name, signal, onProgress, onMessage = () => {}, confirm, trusted = false, chooseLibrary = null, findOriginal = false, filesOnDisk = null, canMakeRoom = null }) {
     const tracker = createTracker('install', name, onProgress);
     let id = null;
     try {
@@ -269,20 +316,22 @@
         const place = await chooseLibrary(archive.files);
         library = place.library;
         existing = place.existing;
-        if (existing && !place.repair && await isSameCopy(library, existing, archive, signal)) {
+        if (existing && !existing.savesOnly && !place.repair && await isSameCopy(library, existing, archive, signal)) {
           onMessage('This copy is already installed; its saves are used.');
           tracker.finish('done');
           journal.clear();
           return { manifest: existing, report: tracker.report, already: true };
         }
-        if (existing && views.length && views[0].kind !== 'original') {
+        if (existing && !existing.savesOnly && views.length && views[0].kind !== 'original') {
           const now = (await viewsOfInstall(library, existing)).find((view) => view.profileId === views[0].profileId);
           if (now?.kind === 'original' && !(await confirm(`The original ${now.title} is already on this device. The new files have no original program. ${Dock.games.explain(views[0])}\n\nReplace the original with them? Your scores are kept either way.`))) {
             throw new DOMException('Cancelled.', 'AbortError');
           }
         }
         if (existing?.game?.status === 'complete' && best?.status !== 'complete') {
-          throw new Error(`${summary} The complete copy that is already installed was kept. Press Launch without choosing files to play it.`);
+          throw new Error(existing.savesOnly
+            ? `${summary} Your scores and replays of this game are kept. Choose a complete .zip of it to play.`
+            : `${summary} The complete copy that is already installed was kept. Press Launch without choosing files to play it.`);
         }
       }
       if (!trusted && best && best.status !== 'complete' && !(await confirm(`${summary}\n\nInstall it anyway?`))) {
@@ -294,8 +343,9 @@
       if (estimate?.quota) {
         const free = estimate.quota - (estimate.usage || 0);
         onMessage(`Browser storage estimate: ${free} bytes free; this install needs about ${totalBytes}.`);
-        if (free < totalBytes && !(await confirm('The browser estimates there is not enough storage for this game '
-            + '(the old one is kept until the new one is verified).\n\nTry anyway?'))) {
+        if (free < totalBytes && (await canMakeRoom?.())) throw new DOMException('Not enough free storage.', 'QuotaExceededError');
+        if (free < totalBytes && !(await confirm('The browser estimates there is not enough storage for this game'
+            + `${canMakeRoom ? '' : ' (the old one is kept until the new one is verified)'}.\n\nTry anyway?`))) {
           throw new DOMException('Cancelled.', 'AbortError');
         }
       }
@@ -1045,5 +1095,5 @@
     };
   }
 
-  Dock.installer = { install, viewsOfArchive, viewsOfInstall, storeOnDisk, loadIntoDrive, createLeanFile, supportsSyncBlob, createSaveSync, createTracker, journal, PHASES, CHUNK };
+  Dock.installer = { install, freeGame, viewsOfArchive, viewsOfInstall, storeOnDisk, loadIntoDrive, createLeanFile, supportsSyncBlob, createSaveSync, createTracker, journal, PHASES, CHUNK };
 })();

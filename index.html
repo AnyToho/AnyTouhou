@@ -21,10 +21,10 @@
   <script>if (/[?&]patch=stream/.test(location.search)) document.write('<script src="thcrap-stream.js?v=20261228j" defer><\/script>');</script>
   <script>if (/[?&]games=many(&|$)/.test(location.search)) document.write('<script src="game-versions.js?v=20261229e" defer><\/script>');</script>
   <script src="games.js?v=20261229e" defer></script>
-  <script src="storage.js?v=20261229e" defer></script>
-  <script src="installer.js?v=20261230b" defer></script>
+  <script src="storage.js?v=20261230c" defer></script>
+  <script src="installer.js?v=20261230c" defer></script>
   <script src="anytouhou-midi.js?v=20261228i" defer></script>
-  <script src="app.js?v=20261230b" defer></script>
+  <script src="app.js?v=20261230c" defer></script>
 </head>
 <body>
   <header>
@@ -48,7 +48,7 @@
         <p class="hint">Or drag a .zip here.</p>
         <input id="zip" type="file" accept=".zip,application/zip,application/x-zip-compressed" hidden>
         <details id="saved-games" hidden>
-          <summary>Switch game without its zip</summary>
+          <summary>Your other games</summary>
           <select id="saved-game" aria-label="Game to play"></select>
         </details>
         <div class="saved">

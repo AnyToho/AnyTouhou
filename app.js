@@ -35,7 +35,7 @@
   //   lean=1          test switch: use less memory (see LEAN below); added 2026-12-25
   //   jitshare=1      engines jit and jitLegacy also use the merged JIT cache recorded on jitLegacyNoTail (default before 20261216d; off now because it gave rougher frame pacing on Android)
   //   track=1         full tracker: measures every part of every picture and makes one file at Stop (anytouhou-tracker.js); track=times: only picture lengths
-  //   games=many      keep several games at once, each with its own scores and replays (see MANY_GAMES below)
+  //   games=many      play any number of games in turn: only the last one is kept whole, the scores and replays of every game stay (see MANY_GAMES below)
   //   original=0      with games=many: do not look for the original program and do not leave out DLLs of mods
   //   watch=off       switch off the page's own diagnostics (stall watch, [jit] lines, memory report), to see whether they cost any speed
   //   glthread=0      draw Direct3D on the main thread instead of the engine's GL thread
@@ -163,7 +163,7 @@
     'front.anm', 'music01.anm', 'music02.anm', 'replay00.anm', 'result01.anm', 'text.anm',
     'title01.anm', 'title01s.anm', 'title04.anm', 'title04s.anm',
   ];
-  const BUILD_ID = '20261230b';
+  const BUILD_ID = '20261230c';
 
   // Fetches one file of the site as bytes; null when it is not there.
   async function fetchSiteBytes(url) {
@@ -254,6 +254,9 @@
   // With ?games=many every game has a database of its own: anytouhou-library-th07 and so on. The game
   // installed before this existed stays in HOME_LIBRARY, unmoved. A page without the switch only knows
   // HOME_LIBRARY, and its clean-up deletes every install there but the current one, so games must not share it.
+  // ONE GAME: only the game played last is kept whole. When another one is installed or started, the files of the
+  // others are removed and only their saves stay, each in its game's own database (manifest.savesOnly, see
+  // freeGame in installer.js). The player's .zip brings such a game back, with its saves.
   const MANY_GAMES = PAGE_PARAMS.get('games') === 'many';
   const FIND_ORIGINAL = MANY_GAMES && PAGE_PARAMS.get('original') !== '0'; // see choose in games.js
   const HOME_LIBRARY = 'anytouhou-library';
@@ -1782,9 +1785,15 @@
     $('saved-name').textContent = text;
     if (MANY_GAMES) {
       const playing = savedGames.find((saved) => saved.library === library);
-      if (playing) $('saved-name').textContent = `Last played: ${playing.title}`;
+      const others = savedGames.filter((saved) => saved !== playing);
+      if (playing) {
+        $('saved-name').textContent = playing.savesOnly
+          ? `${playing.title}: your scores and replays are kept. Choose its .zip to play.`
+          : `Last played: ${playing.title}${others.length ? `. Scores and replays also kept for: ${[...new Set(others.map((saved) => saved.title))].join(', ')}` : ''}`;
+      }
       $('saved-games').hidden = savedGames.length < 2;
-      $('saved-game').replaceChildren(...savedGames.map((saved) => new Option(saved.label || saved.title, saved.library.name)));
+      $('saved-game').replaceChildren(...savedGames.map((saved) => new Option(
+        `${saved.label || saved.title}${saved.savesOnly ? ' (saves only)' : ''}`, saved.library.name)));
       $('saved-game').value = library.name;
     }
     $('clear-save').disabled = started || (savedGame === null && !leftovers);
@@ -2140,7 +2149,7 @@
       if (!current) continue;
       const { id, title } = Dock.games.identify(current.files);
       const saves = (await each.changePaths(current.id)).filter((path) => Dock.games.SAVE_FILE.test(path)).length;
-      found.push({ library: each, id, title: title || current.name, name: current.name, manifest: current, saves });
+      found.push({ library: each, id, title: title || current.name, name: current.name, manifest: current, saves, savesOnly: Boolean(current.savesOnly) });
     }
     for (const saved of found) { // the same game twice: see pickSaved
       if (found.some((other) => other !== saved && other.id === saved.id)) saved.label = `${saved.title} (installed ${String(saved.manifest.createdAt).slice(0, 16).replace('T', ' ')})`;
@@ -2155,6 +2164,34 @@
     try { last = localStorage.getItem(ACTIVE_KEY); } catch { /* ignore */ }
     return games.filter((saved) => saved.id === id)
       .sort((a, b) => b.saves - a.saves || (b.library.name === last) - (a.library.name === last))[0];
+  }
+
+  // Keeps only one game whole: removes the files of every game but the one in `keep`, not their saves.
+  // Resolves with how many games were made smaller. Only call while holding the lock.
+  async function freeOtherGames(keep) {
+    let freed = 0;
+    for (const saved of await findSavedGames()) {
+      if (saved.savesOnly || saved.library === keep) continue;
+      // A page without the switch would offer a game in HOME_LIBRARY for playing, and replace it together with
+      // its saves. So the saves move to a database of their own.
+      let moveTo = null;
+      if (saved.library.name === HOME_LIBRARY) {
+        for (let n = 1; !moveTo; n++) {
+          const name = SLOT_PREFIX + saved.id + (n > 1 ? `~${n}` : '');
+          if (await libraryNamed(name).current()) continue;
+          writeSlots([...readSlots(), name]);
+          moveTo = libraryNamed(name);
+        }
+      }
+      // Games from about Touhou 12.5 on keep their scores in the Wine drive (see forgetAppData), so those stay on the
+      // list even when their own folder has no saves; games this site does not know do too.
+      const dropEmpty = saved.id.split('+').every((id) => /^th(0\d+|1[0-2])$/.test(id));
+      const kept = await Dock.installer.freeGame({ library: saved.library, manifest: saved.manifest, moveTo, dropEmpty, onMessage: (text) => log(text, 'storage') });
+      if (kept === 'nothing' && saved.library.name !== HOME_LIBRARY) await saved.library.destroy();
+      freed++;
+      log(`${saved.title}: files removed (${megabytes1(saved.manifest.totalBytes)} MB), ${kept === 'saves' ? 'scores and replays kept' : 'it had no saves'}.`, 'storage');
+    }
+    return freed;
   }
 
   // Finds the place of the game these files are: where it is installed already, or a library of its own.
@@ -2172,6 +2209,8 @@
     return { library: libraryNamed(name), existing: await libraryNamed(name).current(), repair: false };
   }
 
+  const goes = (whole) => (whole ? ` It takes the place of ${whole.title}, whose scores and replays stay.` : '');
+
   // Says right after choosing which game it is and whether it has saves here.
   async function recognise(next) {
     try {
@@ -2184,9 +2223,11 @@
       const view = FIND_ORIGINAL && (await Dock.installer.viewsOfArchive(archive))[0];
       if (selection !== next || started) return;
       const name = title || next.name;
-      const text = same ? `${name}: already on this device. Press Launch to play with your saved scores and replays.`
+      const whole = savedGames.find((saved) => !saved.savesOnly && saved.library !== same?.library);
+      const text = same?.savesOnly ? `${name}: your scores and replays are here. Press Launch to install the game again and go on with them.${goes(whole)}`
+        : same ? `${name}: already on this device. Press Launch to play with your saved scores and replays.`
         : found.best && found.best.status !== 'complete' ? Dock.games.describe(found)
-          : `${name}: new on this device. Press Launch to install it. Your other games are kept.`;
+          : `${name}: new on this device. Press Launch to install it.${goes(whole)}`;
       const which = view ? ` ${Dock.games.explain(view)}` : '';
       $('picked').textContent = text + which;
       log(`${text}${which} (${id})`, 'files');
@@ -2299,18 +2340,22 @@
     }
   }
 
-  async function loadSavedRecord() {
+  // chosen: name of the library picked in the list, otherwise the game played last.
+  async function loadSavedRecord(chosen = null) {
     try {
       if (MANY_GAMES) {
         savedGames = await findSavedGames();
         let wanted = null;
         try { wanted = localStorage.getItem(ACTIVE_KEY); } catch { /* ignore */ }
-        const last = savedGames.find((saved) => saved.library.name === wanted) || savedGames[0];
-        library = (last && !last.saves ? pickSaved(savedGames, last.id) : last)?.library || libraryNamed(HOME_LIBRARY);
+        const last = savedGames.find((saved) => saved.library.name === chosen)
+          || savedGames.find((saved) => saved.library.name === wanted && !saved.savesOnly)
+          || savedGames.find((saved) => !saved.savesOnly)
+          || savedGames.find((saved) => saved.library.name === wanted) || savedGames[0];
+        library = (last && !chosen && !last.saves ? pickSaved(savedGames, last.id) : last)?.library || libraryNamed(HOME_LIBRARY);
       }
       const current = await library.current();
       if (current) {
-        savedGame = { name: current.name };
+        savedGame = { name: current.name, savesOnly: Boolean(current.savesOnly) };
       } else {
         const old = await Dock.storage.hasLegacySave();
         savedGame = old ? { name: old, legacy: true } : null;
@@ -2395,7 +2440,7 @@
 
   // Installs the chosen files, or converts a game saved by the previous version.
   // The emulator is not loaded while this runs.
-  async function runInstall(source = selection) {
+  async function runInstall(source = selection, madeRoom = false) {
     // A game saved by the first version of this site: with one game at a time, installing another replaced it.
     // Now it is brought over first, so that it stays next to the new one.
     if (MANY_GAMES && source && !savedGames.length && await Dock.storage.hasLegacySave()) {
@@ -2433,6 +2478,7 @@
         confirm: (question) => window.confirm(question),
         findOriginal: FIND_ORIGINAL,
         filesOnDisk: MANY_GAMES ? lazyOptions() : null,
+        canMakeRoom: MANY_GAMES && !legacy && (async () => !madeRoom && (await findSavedGames()).some((saved) => !saved.savesOnly)),
         chooseLibrary: MANY_GAMES && !legacy
           ? async (files) => { const place = await chooseLibrary(files); target = place.library; return place; }
           : null,
@@ -2440,6 +2486,9 @@
       if (target) setActive(target.name);
       if (result.already) return { ...result.manifest, already: true };
       keepReport(result.report);
+      if (target) { // not worth failing the install for: Launch does it again
+        await freeOtherGames(target).catch((error) => log(`The other game's files will be removed later: ${error.message}`, 'storage'));
+      }
       legacy?.close();
       legacy = null;
       // The new copy is committed, so the previous version's copy can go.
@@ -2449,10 +2498,19 @@
       return { ...result.manifest, kept: result.kept };
     } catch (error) {
       if (error.report) keepReport(error.report);
+      // The device is full. Then the installed game goes first, without its saves, and the install starts once more.
+      const full = error.name === 'QuotaExceededError' || (error.phase === 'writing' && !installAbort.signal.aborted);
+      if (MANY_GAMES && full && !legacy && !madeRoom) {
+        log(`Not enough storage for two games at once (${error.message}).`, 'install');
+        if (await freeOtherGames(null)) return await runInstall(source, true);
+      }
       $('install-phase').textContent = error.name === 'AbortError' ? 'Install cancelled' : 'Install failed';
-      if (error.name === 'AbortError') throw new Error('Install cancelled. Your previously saved game was not changed.');
+      const unchanged = madeRoom ? 'To make room, the game installed before was removed; its scores and replays are kept.'
+        : 'Your previously saved game was not changed.';
+      if (error.name === 'AbortError') throw new Error(`Install cancelled. ${unchanged}`);
       const where = error.phase ? ` during "${PHASES[error.phase]}"` : '';
-      throw new Error(`Install failed${where}: ${error.message} Your previously saved game was not changed.`);
+      if (MANY_GAMES && !legacy && (error.name === 'QuotaExceededError' || (madeRoom && full))) throw new Error(`There is not enough free storage on this device for this game. Free up some space, then choose the .zip again. ${unchanged}`);
+      throw new Error(`Install failed${where}: ${error.message} ${unchanged}`);
     } finally {
       legacy?.close();
       installAbort = null;
@@ -3301,6 +3359,10 @@
       setStatus('There is no saved game. Choose a .zip first.', true);
       return;
     }
+    if (!selection && savedGame?.savesOnly) {
+      setStatus('Only the scores and replays of this game are on this device. Choose its .zip to play.', true);
+      return;
+    }
     if (!baseImage) startBaseImage(); // retry after an earlier failure
 
     saveSettings();
@@ -3347,6 +3409,12 @@
         await loadSavedRecord();
         throw new Error('There is no saved game. Choose a .zip first.');
       }
+
+      if (manifest.savesOnly) {
+        await loadSavedRecord();
+        throw new Error('Only the scores and replays of this game are on this device. Choose its .zip to play.');
+      }
+      if (MANY_GAMES) await freeOtherGames(library);
 
       if (MANY_GAMES && lazyOptions()) {
         const before = performance.now();
@@ -4087,8 +4155,9 @@
     $('clear-save').addEventListener('click', clearSavedGame);
     $('saved-game').addEventListener('change', async () => {
       if (started) return;
-      setActive($('saved-game').value);
-      await loadSavedRecord();
+      const name = $('saved-game').value;
+      if (!savedGames.find((saved) => saved.library.name === name)?.savesOnly) setActive(name);
+      await loadSavedRecord(name);
     });
     $('install-cancel').addEventListener('click', () => installAbort?.abort());
     $('install-report').addEventListener('click', () => {

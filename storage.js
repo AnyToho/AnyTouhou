@@ -101,6 +101,24 @@
         s.installs.delete(id);
       }),
 
+      // Removes the files of a game but keeps its saves. One transaction, so an interruption leaves either the
+      // whole game or all of its saves. changes: [[path, record]] to add, saves that so far were only in the files.
+      // drop: paths among the saves that belong to the game after all.
+      keepSavesOnly: (id, changes, drop = []) => transact(['installs', 'chunks', 'changes'], 'readwrite', (s, result) => {
+        const request = s.installs.get(id);
+        request.onsuccess = () => {
+          if (!request.result) {
+            result.error = new Error('This install was removed (another tab?).');
+            s.installs.transaction.abort();
+            return;
+          }
+          for (const [path, record] of changes) s.changes.put(record, [id, path]);
+          for (const path of drop) s.changes.delete([id, path]);
+          s.installs.put({ ...request.result, savesOnly: true });
+          s.chunks.delete(rangeOf(id));
+        };
+      }),
+
       // Removes unfinished and replaced installs. Only call while holding the lock.
       async cleanup() {
         const keep = await get('meta', 'current');

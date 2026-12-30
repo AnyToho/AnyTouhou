@@ -72,7 +72,7 @@ clearing the site's data deletes them.
 **More games and devices**
 - [ ] Test Touhou 7 and later with real copies (only Touhou 6 has been played so far)
 - [ ] When a .zip also holds mods and patches, find the original game in it (built, try it with `?games=many`; waits for a test with a real Touhou 7)
-- [ ] Several games installed at once, each with its own scores and replays (built, try it with `?games=many`; waits for a test on the iPad)
+- [ ] Any number of games, each with its own scores and replays; only the game played last takes up space (built, try it with `?games=many`; waits for a test on the iPad)
 - [ ] Add the spin-off games to the game list
 - [ ] Gamepad support
 - [ ] Pause when the tab is hidden
