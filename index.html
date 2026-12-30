@@ -9,7 +9,7 @@
   <script src="coi-serviceworker.js"></script>
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>AnyTouhou</title>
-  <link rel="stylesheet" href="styles.css?v=20261216c">
+  <link rel="stylesheet" href="styles.css?v=20261230a">
   <!-- Order matters. app.js injects boxedwine.js when you press Launch. -->
   <script src="anytouhou-perfprobe.js?v=2"></script>
   <script>if (/[?&]track=/.test(location.search)) document.write('<script src="anytouhou-tracker.js?v=20261228i"><\/script>');</script>
@@ -24,7 +24,7 @@
   <script src="storage.js?v=20261229e" defer></script>
   <script src="installer.js?v=20261229e" defer></script>
   <script src="anytouhou-midi.js?v=20261228i" defer></script>
-  <script src="app.js?v=20261229e" defer></script>
+  <script src="app.js?v=20261230a" defer></script>
 </head>
 <body>
   <header>
@@ -47,9 +47,6 @@
         <button id="pick-zip" type="button" class="wide">Tap to choose a .zip</button>
         <p class="hint">Or drag a .zip here.</p>
         <input id="zip" type="file" accept=".zip,application/zip,application/x-zip-compressed" hidden>
-        <label class="file"><span id="folder-label">Or choose a game folder (if your browser supports it)</span>
-          <input id="folder" type="file" webkitdirectory multiple>
-        </label>
         <details id="saved-games" hidden>
           <summary>Switch game without its zip</summary>
           <select id="saved-game" aria-label="Game to play"></select>
@@ -163,7 +160,7 @@
           It stays selected until you tap an empty area. Controls do not send keys while
           editing, but the game keeps running, so pause it first.</p>
         <p>One game is saved, only in this browser on this device. To install, choose a
-          zip or folder and press Launch. The page reloads when the install is verified;
+          zip and press Launch. The page reloads when the install is verified;
           press Launch again to play. A new install replaces the old game only after it
           passes verification, and the old game's scores and replays go with it.
           To keep them, press Launch without choosing files. Changed game files are

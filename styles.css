@@ -106,8 +106,6 @@ select { width: 100%; }
 }
 .drop.over { border-color: var(--accent); background: rgba(255, 255, 255, .16); }
 .drop p { margin: 0; }
-.file { font-weight: 400; font-size: 13px; }
-.file input { display: block; width: 100%; margin-top: 2px; }
 
 .check { display: flex; gap: 8px; align-items: flex-start; font-weight: 400; }
 .check input { margin-top: 5px; }

@@ -163,7 +163,7 @@
     'front.anm', 'music01.anm', 'music02.anm', 'replay00.anm', 'result01.anm', 'text.anm',
     'title01.anm', 'title01s.anm', 'title04.anm', 'title04s.anm',
   ];
-  const BUILD_ID = '20261229e';
+  const BUILD_ID = '20261230a';
 
   // Fetches one file of the site as bytes; null when it is not there.
   async function fetchSiteBytes(url) {
@@ -273,7 +273,7 @@
 
   const $ = (id) => document.getElementById(id);
 
-  let selection = null; // { type: 'zip', file } or { type: 'folder', files: [{ file, path }] }
+  let selection = null; // { file, name }: the chosen .zip
   let started = false;  // the engine can only be started once per page load
   let engineLoaded = false;
   let baseLoading = false;
@@ -1795,8 +1795,7 @@
       $('picked').textContent = '';
       return;
     }
-    const detail = next.type === 'zip'
-      ? `${(next.file.size / 1048576).toFixed(1)} MB` : `${next.files.length} files`;
+    const detail = `${(next.file.size / 1048576).toFixed(1)} MB`;
     $('picked').textContent = `Selected: ${next.name} (${detail}). `
       + (savedGame && !MANY_GAMES
         ? 'Press Launch to install it. The saved game is replaced only after the new one passes verification.'
@@ -1811,26 +1810,7 @@
       setStatus(`${file.name} is not a .zip file.`, true);
       return;
     }
-    $('folder').value = '';
-    choose({ type: 'zip', file, name: file.name });
-  }
-
-  function onFolder(fileList) {
-    let folder = 'folder';
-    if (fileList.length && !Array.from(fileList).some((file) => file.webkitRelativePath)) {
-      // Some browsers (Chrome on Android) ignore the folder option and hand over single files.
-      setStatus('This browser picked single files, not a folder. Put the game in a .zip and choose that.', true);
-      $('folder').value = '';
-      return;
-    }
-    const files = Array.from(fileList, (file) => {
-      const parts = (file.webkitRelativePath || file.name).split('/');
-      if (parts.length > 1) folder = parts.shift(); // drop the picked folder's own name
-      return { file, path: parts.join('/') };
-    });
-    if (!files.length) return;
-    $('zip').value = '';
-    choose({ type: 'folder', files, name: `${folder} (folder)` });
+    choose({ file, name: file.name });
   }
 
   // ---------- Base Wine image: download once, then reuse from IndexedDB ----------
@@ -2194,7 +2174,7 @@
   // Says right after choosing which game it is and whether it has saves here.
   async function recognise(next) {
     try {
-      const archive = next.type === 'zip' ? await Dock.archive.openZip(next.file) : await Dock.archive.openFolder(next.files);
+      const archive = await Dock.archive.openZip(next.file);
       await startup;
       const found = Dock.games.detect(archive.files);
       const { id, title } = Dock.games.identify(archive.files);
@@ -2444,9 +2424,7 @@
         trusted: Boolean(legacy),
         archive: () => {
           if (legacy) return legacy.archive;
-          return source.type === 'zip'
-            ? Dock.archive.openZip(source.file, { signal: installAbort.signal })
-            : Dock.archive.openFolder(source.files);
+          return Dock.archive.openZip(source.file, { signal: installAbort.signal });
         },
         signal: installAbort.signal,
         onProgress: createProgressView(),
@@ -2544,7 +2522,6 @@
       savedGames = [];
       leftovers = false;
       $('zip').value = '';
-      $('folder').value = '';
       choose(null);
       setStatus('Saved game cleared. The base Wine image and button layout were kept.');
     } catch (error) {
@@ -3325,7 +3302,6 @@
         if (installed.already) { // recognised: go straight on to playing it
           $('install-panel').hidden = true;
           $('zip').value = '';
-          $('folder').value = '';
           choose(null);
           await loadSavedRecord();
         } else {
@@ -4085,8 +4061,6 @@
   function init() {
     setupLogButtons();
     $('zip').value = '';
-    $('folder').value = '';
-    if (!('webkitdirectory' in $('folder'))) $('folder-label').textContent = 'This browser cannot pick folders. Use a .zip.';
     $('clear-save').addEventListener('click', clearSavedGame);
     $('saved-game').addEventListener('change', async () => {
       if (started) return;
@@ -4155,7 +4129,6 @@
     // iPad Safari: the file dialog must be opened directly from a tap.
     $('pick-zip').addEventListener('click', () => $('zip').click());
     $('zip').addEventListener('change', (e) => onZip(e.target.files[0]));
-    $('folder').addEventListener('change', (e) => onFolder(e.target.files));
 
     const drop = $('drop');
     drop.addEventListener('dragover', (e) => { e.preventDefault(); drop.classList.add('over'); });
