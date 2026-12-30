@@ -65,7 +65,7 @@ clearing the site's data deletes them.
 **English patch**
 - [ ] Spell card names, stage titles, boss names and music titles in Touhou 6
 - [x] English menu pictures in Touhou 6, loaded from the Touhou Patch Center
-- [ ] English patch for Touhou 7 (built; waits for a test with a real copy)
+- [x] English dialogue and menu pictures in Touhou 7 (tested on the iPad in stage 1; endings not seen yet)
 - [ ] One Touhou 6 line still loses its question mark, because the text box is too narrow
 - [ ] English patch for games after Touhou 7
 - [x] Don't load Touhou 6's translation for programs the site doesn't recognise
