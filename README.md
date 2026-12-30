@@ -46,6 +46,7 @@ clearing the site's data deletes them.
 
 **Memory**
 - [x] Make the low-memory mode the default (works on the iPad; its new engine for Android and computers still needs a test on the S25 FE)
+- [ ] Measure the real memory use on the iPad, for the site alone and in game (needs more research first; start with the iPad's own JetsamEvent reports, and never add memory until it crashes)
 
 **Saves and start-up**
 - [ ] Button to back up and restore scores and replays
