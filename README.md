@@ -86,6 +86,9 @@ clearing the site's data deletes them.
 - [ ] Offer useful fixes to Boxedwine
 - [ ] Show a message when `?engine=` in the address is misspelled
 
+**Far plans**
+- [ ] Touhou 1 to 5, with a separate PC-98 emulator (they are not Windows games)
+
 ## License
 
 AnyTouhou is free software, licensed under the GNU General Public License, version 2
