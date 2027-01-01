@@ -1,0 +1,8 @@
+LIBRARY kernel32.dll
+EXPORTS
+LoadLibraryA@4
+GetProcAddress@8
+GetTickCount@0
+GetStdHandle@4
+WriteFile@20
+VirtualProtect@16
